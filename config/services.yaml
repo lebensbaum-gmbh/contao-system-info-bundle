@@ -140,6 +140,11 @@ services:
         tags:
             - 'controller.service_arguments'
 
-    Lebensbaum\ContaoSystemInfoBundle\Command\RepairPackagesCommand:
+    Lebensbaum\ContaoSystemInfoBundle\Update\PackageRepair:
         arguments:
             $projectDir: '%kernel.project_dir%'
+
+    Lebensbaum\ContaoSystemInfoBundle\Controller\PackageRepairController:
+        public: true
+        tags:
+            - 'controller.service_arguments'

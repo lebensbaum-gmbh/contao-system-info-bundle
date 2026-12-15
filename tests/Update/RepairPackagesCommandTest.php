@@ -14,6 +14,7 @@ use Lebensbaum\ContaoSystemInfoBundle\Update\PhpCliResolver;
 use Lebensbaum\ContaoSystemInfoBundle\Update\UpdateInstallationFinalizer;
 use Lebensbaum\ContaoSystemInfoBundle\Update\UpdatePreparationService;
 use PHPUnit\Framework\TestCase;
+use Lebensbaum\ContaoSystemInfoBundle\Update\PackageRepair;
 use ReflectionClass;
 use RuntimeException;
 use Symfony\Component\Console\Tester\CommandTester;
@@ -31,11 +32,11 @@ final class RepairPackagesCommandTest extends TestCase
         file_put_contents($vendor, str_replace('5.3.55', '5.3.52', $data));
         $php = new PhpCliResolver($dir);
         $tester = new CommandTester(new RepairPackagesCommand(
-            $dir, new MaintenanceJobStore($dir), new WebsiteMaintenanceGuard($dir),
+            new MaintenanceJobStore($dir), new PackageRepair($dir, new WebsiteMaintenanceGuard($dir),
             (new ReflectionClass(BackupService::class))->newInstanceWithoutConstructor(),
             (new ReflectionClass(CredentialStore::class))->newInstanceWithoutConstructor(),
             $php, (new ReflectionClass(UpdatePreparationService::class))->newInstanceWithoutConstructor(),
-            new UpdateInstallationFinalizer($dir, $php), new PublicAssetPermissionGuard($dir)
+            new UpdateInstallationFinalizer($dir, $php), new PublicAssetPermissionGuard($dir))
         ));
         try {
             self::assertSame(1, $tester->execute([]));

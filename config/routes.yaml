@@ -77,3 +77,11 @@ lebensbaum_contao_system_info_update_status:
     defaults:
         _format: json
         _bypass_maintenance: true
+
+lebensbaum_contao_system_info_package_repair:
+    path: /_domainverwaltung/actions/package-repair
+    controller: Lebensbaum\ContaoSystemInfoBundle\Controller\PackageRepairController
+    methods: [POST]
+    defaults:
+        _format: json
+        _bypass_maintenance: true

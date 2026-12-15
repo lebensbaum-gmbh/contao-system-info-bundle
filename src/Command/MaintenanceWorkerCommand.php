@@ -12,6 +12,7 @@ use Lebensbaum\ContaoSystemInfoBundle\Maintenance\WebsiteMaintenanceGuard;
 use Lebensbaum\ContaoSystemInfoBundle\Update\UpdateInstallationFinalizer;
 use Lebensbaum\ContaoSystemInfoBundle\Update\UpdateInstallationService;
 use Lebensbaum\ContaoSystemInfoBundle\Update\UpdateProgressStore;
+use Lebensbaum\ContaoSystemInfoBundle\Update\PackageRepair;
 use Psr\Log\LoggerInterface;
 use RuntimeException;
 use Symfony\Component\Console\Attribute\AsCommand;
@@ -33,6 +34,7 @@ final class MaintenanceWorkerCommand extends Command
         private readonly PublicAssetPermissionGuard $publicAssetPermissionGuard,
         private readonly LoggerInterface $logger,
         private readonly WebsiteMaintenanceGuard $websiteMaintenanceGuard,
+        private readonly ?PackageRepair $repair = null,
     ) {
         parent::__construct();
     }
@@ -65,7 +67,7 @@ final class MaintenanceWorkerCommand extends Command
         $systemId = (string) ($job['system_id'] ?? '');
         $payload = $job['payload'] ?? null;
 
-        if (!in_array($operation, ['update', 'restore', 'probe'], true)
+        if (!in_array($operation, ['update', 'restore', 'probe', 'repair'], true)
             || !is_array($payload)
             || ($job['status'] ?? null) !== 'pending'
             || 1 !== preg_match('/\A[a-f0-9]{32}\z/', $systemId)
@@ -78,6 +80,16 @@ final class MaintenanceWorkerCommand extends Command
         try {
             if ($job['await_request'] ?? false) {
                 $this->jobStore->awaitRequest($requestId);
+            }
+            if ('repair' === $operation) {
+                $hash = $payload['hash'] ?? '';
+                if (null === $this->repair || !is_string($hash) || !preg_match('/^[a-f0-9]{64}$/D', $hash)) {
+                    throw new RuntimeException('Ungültiger Reparaturauftrag.');
+                }
+                $backup = $this->repair->apply($hash, $payload['backup_id'] ?? '');
+                $this->jobStore->progress($requestId, 'completed', 'success', 'Paketstand geprüft und Datenbankmigration abgeschlossen.', ['backup_id' => $backup]);
+
+                return Command::SUCCESS;
             }
             $maintenancePage = $payload['maintenance_page'] ?? false;
             if ('probe' === $operation && !is_bool($maintenancePage)) {
