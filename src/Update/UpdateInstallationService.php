@@ -137,7 +137,7 @@ final class UpdateInstallationService
 
         if (!$process->isSuccessful()) {
             throw new UpdateInstallationException(
-                'Composer konnte das vorbereitete Update nicht installieren. Die Zielinstallation kann sich in einem teilweise aktualisierten Zustand befinden. Das vorgeschaltete Sicherheitsbackup bleibt verfügbar. Ursache: '.$this->safeDetail($output)
+                'Composer konnte das vorbereitete Update nicht installieren. Die Zielinstallation kann sich in einem teilweise aktualisierten Zustand befinden. Das vorgeschaltete Sicherheitsbackup bleibt verfügbar. Ursache: '.(PackageConsistency::githubError($output) ?? $this->safeDetail($output))
             );
         }
 
@@ -153,6 +153,7 @@ final class UpdateInstallationService
 
         $lockAfter = $this->decodeJson($composerLockAfter, 'composer.lock');
         $this->assertPlannedPackageChanges($composerLock, $lockAfter, $expectedOperations);
+        PackageConsistency::verify($this->projectDir, $lockAfter);
         $installedTargetVersion = $this->installedContaoVersion($lockAfter);
 
         if (0 !== version_compare(ltrim($installedTargetVersion, 'vV'), ltrim($targetVersion, 'vV'))) {

@@ -70,7 +70,7 @@ final class UpdateInstallationController
         }
 
         try {
-            $this->jobStore->create($requestId, $credentials['system_id'], 'update', $payload);
+            $this->jobStore->createFromRequest($requestId, $credentials['system_id'], 'update', $payload);
             $this->writeProgress($requestId, 'preflight', 'pending', 'CLI-Auftrag wartet auf Ausführung.');
             $this->jobLauncher->launch($requestId);
         } catch (MaintenanceConflictException $exception) {

@@ -16,6 +16,23 @@ final class WebsiteMaintenanceGuard
     {
     }
 
+    public function notice(): string
+    {
+        $path = $this->projectDir.'/var/maintenance.html';
+        clearstatcache(true, $path);
+        $info = @lstat($path);
+        if (false === $info) {
+            return '';
+        }
+        if (($info['mode'] & 0170000) === 0100000
+            && self::PAGE_MARKER === @file_get_contents($path, false, null, 0, strlen(self::PAGE_MARKER))
+        ) {
+            return 'Wartungsseite mit maintend-Kennung aktiv. Auftrag, Pakete und Datenbank prüfen, bevor Sie die Website freigeben.';
+        }
+
+        return 'Eine vorhandene Wartungsseite ist aktiv und bleibt unverändert.';
+    }
+
     /** @template T @param callable():T $operation @return T */
     public function run(callable $operation, bool $keepPageOnFailure = false): mixed
     {

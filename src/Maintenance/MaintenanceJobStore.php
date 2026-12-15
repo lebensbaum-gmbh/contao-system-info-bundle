@@ -23,7 +23,19 @@ final class MaintenanceJobStore
      *
      * @param array<string,mixed> $payload
      */
-    public function create(string $requestId, string $systemId, string $operation, array $payload): void
+    public function createFromRequest(string $requestId, string $systemId, string $operation, array $payload): void
+    {
+        $this->create($requestId, $systemId, $operation, $payload, true);
+        RequestHandoff::defer($this->directory(), $requestId);
+    }
+
+    public function awaitRequest(string $requestId): void
+    {
+        RequestHandoff::awaitRelease($this->directory(), $requestId);
+    }
+
+    /** @param array<string,mixed> $payload */
+    public function create(string $requestId, string $systemId, string $operation, array $payload, bool $awaitRequest = false): void
     {
         $requestId = $this->validId($requestId);
         $systemId = $this->validId($systemId);
@@ -61,6 +73,7 @@ final class MaintenanceJobStore
                 'system_id' => $systemId,
                 'operation' => $operation,
                 'payload' => $payload,
+                'await_request' => $awaitRequest,
                 'status' => 'pending',
                 'phase' => 'queued',
                 'message' => 'Auftrag angenommen, CLI-Prozess wird gestartet.',

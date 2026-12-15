@@ -20,7 +20,7 @@ final class MaintenanceConsoleLifecycleSubscriber implements EventSubscriberInte
     {
         // FrameworkBundle can wrap the service in a LazyCommand, so checking
         // the concrete command class would miss the production worker.
-        if ('maintend:maintenance-job' !== $event->getCommand()?->getName()) {
+        if (!in_array($event->getCommand()?->getName(), ['maintend:maintenance-job', 'maintend:repair-packages'], true)) {
             return;
         }
 

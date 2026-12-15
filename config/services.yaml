@@ -139,3 +139,7 @@ services:
         public: true
         tags:
             - 'controller.service_arguments'
+
+    Lebensbaum\ContaoSystemInfoBundle\Command\RepairPackagesCommand:
+        arguments:
+            $projectDir: '%kernel.project_dir%'

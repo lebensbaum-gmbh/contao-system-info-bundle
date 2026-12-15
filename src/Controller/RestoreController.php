@@ -71,7 +71,7 @@ final class RestoreController
         }
 
         try {
-            $this->jobStore->create($requestId, $credentials['system_id'], 'restore', [
+            $this->jobStore->createFromRequest($requestId, $credentials['system_id'], 'restore', [
                 'backup_id' => $backupId,
             ]);
             $this->jobLauncher->launch($requestId);

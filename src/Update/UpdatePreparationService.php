@@ -45,6 +45,7 @@ final class UpdatePreparationService
         $composerLockContents = $this->readRequiredFile($composerLockPath, 'composer.lock');
         $composerJson = $this->decodeJson($composerJsonContents, 'composer.json');
         $composerLock = $this->decodeJson($composerLockContents, 'composer.lock');
+        PackageConsistency::verify($this->projectDir, $composerLock);
         $currentContaoVersion = $this->installedContaoVersion($composerLock);
         $requestedTargetVersion = $this->normalizeRequestedTargetVersion($requestedTargetVersion);
         $contaoPackages = $this->contaoPackages($composerJson);
@@ -158,7 +159,7 @@ final class UpdatePreparationService
 
         if (!$process->isSuccessful()) {
             throw new UpdatePreparationException(
-                'Composer konnte die Update-Abhängigkeiten nicht auflösen: '.$this->safeDetail($output)
+                PackageConsistency::githubError($output) ?? ('Composer konnte die Update-Abhängigkeiten nicht auflösen: '.$this->safeDetail($output))
             );
         }
 
@@ -383,7 +384,7 @@ final class UpdatePreparationService
     }
 
     /** @return array{0: list<string>, 1: string} */
-    private function resolveComposerCommand(string $phpCli): array
+    public function resolveComposerCommand(string $phpCli): array
     {
         $managerPath = $this->findManagerPath();
 

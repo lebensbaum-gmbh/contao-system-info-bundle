@@ -76,6 +76,9 @@ final class MaintenanceWorkerCommand extends Command
         $this->jobStore->progress($requestId, 'preflight', 'running', 'CLI-Prozess gestartet.');
 
         try {
+            if ($job['await_request'] ?? false) {
+                $this->jobStore->awaitRequest($requestId);
+            }
             $maintenancePage = $payload['maintenance_page'] ?? false;
             if ('probe' === $operation && !is_bool($maintenancePage)) {
                 throw new RuntimeException('Ungültige Optionen für den CLI-Selbsttest.');
@@ -113,6 +116,11 @@ final class MaintenanceWorkerCommand extends Command
                 $this->logger->error('Maintend CLI-Wartungsauftrag fehlgeschlagen.', $context);
             }
             $message = mb_substr(trim(preg_replace('/\s+/', ' ', $exception->getMessage()) ?? ''), 0, 950);
+
+            $notice = $this->websiteMaintenanceGuard->notice();
+            if ('' !== $notice) {
+                $message = $notice.' '.$message;
+            }
 
             if ('update' === $operation) {
                 $this->updateProgress->write($requestId, 'error', 'error', 'Update fehlgeschlagen: '.$message);
