@@ -46,6 +46,43 @@ final class PackageConsistencyTest extends TestCase
         }
     }
 
+    public function testSameBranchWithDifferentCommitsBlocksVerification(): void
+    {
+        $package = ['name' => 'contao/conflicts', 'version' => 'dev-main'];
+        $actual = $package + ['source' => ['reference' => str_repeat('a', 40)]];
+        $planned = $package + ['source' => ['reference' => str_repeat('b', 40)]];
+        file_put_contents($this->dir.'/vendor/composer/installed.json', json_encode(['packages' => [$actual]], JSON_THROW_ON_ERROR));
+        $lock = ['packages' => [$planned]];
+        self::assertSame(['contao/conflicts (dev-main, Commit aaaaaaaaaa → bbbbbbbbbb)'], PackageConsistency::differences($this->dir, $lock));
+        $this->expectException(UpdatePreparationException::class);
+        PackageConsistency::verify($this->dir, $lock);
+    }
+
+    public function testMissingAndUnusableReferencesDoNotTriggerRepairs(): void
+    {
+        $package = self::LOCK['packages'][0];
+        $sha = str_repeat('a', 40);
+        $lock = ['packages' => [$package + ['source' => ['reference' => $sha]]]];
+        foreach ([null, '', 'dev-main', 'abcdef1', strtoupper($sha), str_repeat('f', 64)] as $ref) {
+            $installed = [$package + ['dist' => ['reference' => $ref]]];
+            file_put_contents($this->dir.'/vendor/composer/installed.json', json_encode($installed, JSON_THROW_ON_ERROR));
+            self::assertSame([], PackageConsistency::differences($this->dir, $lock));
+        }
+    }
+
+    public function testDistFallbackUsesFullHashesAndCountsEachPackageOnce(): void
+    {
+        $package = self::LOCK['packages'][0];
+        $a = str_repeat('a', 64);
+        $b = str_repeat('a', 63).'b';
+        $package['dist']['reference'] = $a;
+        file_put_contents($this->dir.'/vendor/composer/installed.json', json_encode([$package], JSON_THROW_ON_ERROR));
+        $package['dist']['reference'] = $b;
+        self::assertSame(["contao/core-bundle (5.3.55, Commit $a → $b)"], PackageConsistency::differences($this->dir, ['packages' => [$package]]));
+        $package['version'] = '5.3.56';
+        self::assertSame(['contao/core-bundle (5.3.55 → 5.3.56)'], PackageConsistency::differences($this->dir, ['packages' => [$package]]));
+    }
+
     public function testMissingAndUnexpectedPackages(): void
     {
         file_put_contents($this->dir.'/vendor/composer/installed.json', '[{"name":"extra/package","version":"1"}]');
