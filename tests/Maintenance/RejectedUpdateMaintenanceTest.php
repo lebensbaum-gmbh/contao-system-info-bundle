@@ -57,6 +57,9 @@ final class RejectedUpdateMaintenanceTest extends TestCase
 <?php
 file_put_contents(__DIR__.'/composer-called', 'yes');
 if (in_array('--dry-run', $argv, true)) {
+    if (is_file(__DIR__.'/change-installed')) {
+        file_put_contents(__DIR__.'/vendor/composer/installed.json', '{"packages":[]}');
+    }
     if (is_file(__DIR__.'/reject-dry-run')) { fwrite(STDERR, 'Dependency conflict'); exit(1); }
     echo "Package operations: 0 installs, 1 update, 0 removals\n  - Upgrading codefog/contao-haste (5.4.1 => 5.4.2)\n";
     exit(0);
@@ -87,6 +90,48 @@ PHP);
         self::assertSame('error', $status['status']);
         self::assertStringContainsString('seit der Vorbereitung verändert', $status['message']);
         self::assertSame('error', $this->jobs->read(self::ID)['status']);
+        $this->jobs->assertIdle();
+    }
+
+    public function testDifferentDryRunPlanReleasesWebsiteAndJobWithoutInstalling(): void
+    {
+        $this->payload['operations'][0]['to'] = '5.4.3';
+        self::assertSame(Command::FAILURE, $this->runWorker());
+        self::assertFileExists($this->directory.'/composer-called');
+        self::assertFileDoesNotExist($this->directory.'/mutation-started');
+        self::assertFileDoesNotExist($this->directory.'/var/maintenance.html');
+        self::assertSame($this->payload['composer_json_sha256'], hash_file('sha256', $this->directory.'/composer.json'));
+        foreach (['composer.lock', 'vendor/composer/installed.json'] as $path) {
+            self::assertSame($this->payload['composer_lock_sha256'], hash_file('sha256', $this->directory.'/'.$path));
+        }
+        foreach ([$this->jobs->read(self::ID), $this->progress->read(self::ID)] as $state) {
+            self::assertSame('error', $state['status']);
+            self::assertStringContainsString('weicht vom vorbereiteten Paketplan ab', $state['message']);
+            self::assertStringContainsString('Update prüfen', $state['message']);
+        }
+        $this->jobs->assertIdle();
+    }
+
+    public function testChangedInstalledPackagesOverridePlanRejectionAndKeepProtection(): void
+    {
+        $this->payload['operations'][0]['to'] = '5.4.3';
+        touch($this->directory.'/change-installed');
+        $this->assertChangedPackagesKeepProtection();
+    }
+
+    public function testChangedInstalledPackagesKeepProtectionEvenOnDryRunFailure(): void
+    {
+        touch($this->directory.'/change-installed');
+        touch($this->directory.'/reject-dry-run');
+        $this->assertChangedPackagesKeepProtection();
+    }
+
+    private function assertChangedPackagesKeepProtection(): void
+    {
+        self::assertSame(Command::FAILURE, $this->runWorker());
+        self::assertFileDoesNotExist($this->directory.'/mutation-started');
+        self::assertStringStartsWith(WebsiteMaintenanceGuard::PAGE_MARKER, file_get_contents($this->directory.'/var/maintenance.html'));
+        self::assertStringContainsString('Paketstand hat sich', $this->jobs->read(self::ID)['message']);
         $this->jobs->assertIdle();
     }
 

@@ -54,20 +54,34 @@ final class UpdateInstallationService
             throw new UpdateInstallationException('composer.json oder composer.lock wurden seit der Vorbereitung verändert. Bitte die Update-Vorbereitung erneut ausführen.');
         }
 
+        $installedPath = $this->projectDir.'/vendor/composer/installed.json';
+        $beforeInstalled = $this->readRequiredFile($installedPath, 'vendor/composer/installed.json');
+        $preflightError = null;
         try {
             $preflight = $this->preparationService->prepare($systemId, $requestId, $targetVersion);
         } catch (Throwable $exception) {
-            // A dry-run is normally read-only. If it unexpectedly changed the
-            // project and restoration failed, keep the website protected too.
-            if (@file_get_contents($composerJsonPath) !== $beforeJson
-                || @file_get_contents($composerLockPath) !== $beforeLock
-            ) {
-                if (null !== $beforeMutation) {
-                    $beforeMutation();
-                }
-            }
-            throw $exception;
+            $preflightError = $exception;
         }
+
+        // Even a successful dry-run may overlap with a different Composer process.
+        // Never release the site on a rejected plan if its package state changed.
+        if (@file_get_contents($composerJsonPath) !== $beforeJson
+            || @file_get_contents($composerLockPath) !== $beforeLock
+            || @file_get_contents($installedPath) !== $beforeInstalled
+        ) {
+            if (null !== $beforeMutation) {
+                $beforeMutation();
+            }
+            throw new UpdateInstallationException(
+                'Der Paketstand hat sich während der Prüfung geändert oder ist nicht mehr lesbar. Bitte composer.json, composer.lock und vendor/composer/installed.json vor der Freigabe prüfen.',
+                0,
+                $preflightError
+            );
+        }
+        if (null !== $preflightError) {
+            throw $preflightError;
+        }
+
         $prepared = $preflight['update_preparation'] ?? null;
 
         if (!is_array($prepared)) {
@@ -86,7 +100,7 @@ final class UpdateInstallationService
         $actualOperations = $this->operations($prepared['operations'] ?? null);
 
         if ($this->normalizeOperations($expectedOperations) !== $this->normalizeOperations($actualOperations)) {
-            throw new UpdateInstallationException('Der aktuelle Composer-Dry-Run weicht vom vorbereiteten Paketplan ab. Bitte die Update-Vorbereitung erneut ausführen.');
+            throw new UpdateInstallationException('Der aktuelle Composer-Dry-Run weicht vom vorbereiteten Paketplan ab. Die Installation wurde nicht gestartet. Bitte „Update prüfen“ erneut ausführen und den neuen Paketplan prüfen.');
         }
 
         $composerJsonContents = $this->readRequiredFile($composerJsonPath, 'composer.json');
