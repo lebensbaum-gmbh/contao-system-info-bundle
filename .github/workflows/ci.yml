@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - main
+      - feature/maintenance-repair-ui-20261215
+  workflow_dispatch:
   pull_request:
     branches:
       - main
@@ -26,6 +28,9 @@ jobs:
           - php: '8.3'
             contao: '^4.13'
             phpunit: '^9.6'
+          - php: '8.4'
+            contao: '5.3.*'
+            phpunit: '^11.5'
           - php: '8.3'
             contao: '^5.7'
             phpunit: '^11.5'
