@@ -8,11 +8,28 @@ use Lebensbaum\ContaoSystemInfoBundle\Update\ComposerDryRunParser;
 use Lebensbaum\ContaoSystemInfoBundle\Update\PhpCliResolver;
 use Lebensbaum\ContaoSystemInfoBundle\Update\UpdatePolicy;
 use Lebensbaum\ContaoSystemInfoBundle\Update\UpdatePreparationService;
+use Lebensbaum\ContaoSystemInfoBundle\Update\UpdatePreparationException;
 use PHPUnit\Framework\TestCase;
 use ReflectionMethod;
 
 final class UpdatePreparationServiceTest extends TestCase
 {
+    public function testRejectedGithubLoginBlocksEvenSuccessfulCachedDryRun(): void
+    {
+        $service = new UpdatePreparationService(new ComposerDryRunParser(), new UpdatePolicy(), '/tmp', new PhpCliResolver('/tmp'));
+        $method = new ReflectionMethod($service, 'assertDryRunSuccessful');
+        $method->invoke($service, 'Nothing to modify in lock file', true, null);
+        foreach ([true, false] as $success) {
+            try {
+                $method->invoke($service, 'https://api.github.com/ Bad credentials PRIVATE_TEST_VALUE', $success, null);
+                self::fail('A rejected GitHub login must block the plan.');
+            } catch (UpdatePreparationException $error) {
+                self::assertStringContainsString('GitHub hat die Composer-Anmeldung abgelehnt', $error->getMessage());
+                self::assertStringNotContainsString('PRIVATE_TEST_VALUE', $error->getMessage());
+            }
+        }
+    }
+
     public function testSelectsAllDirectContaoPackagesAndIgnoresForeignPackages(): void
     {
         $service = new UpdatePreparationService(

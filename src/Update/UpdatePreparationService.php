@@ -151,17 +151,7 @@ final class UpdatePreparationService
 
         $output = trim($process->getOutput()."\n".$process->getErrorOutput());
 
-        if (null !== $processException) {
-            throw new UpdatePreparationException(
-                'Der Composer-Dry-Run konnte nicht abgeschlossen werden: '.$this->safeDetail($processException->getMessage())
-            );
-        }
-
-        if (!$process->isSuccessful()) {
-            throw new UpdatePreparationException(
-                PackageConsistency::githubError($output) ?? ('Composer konnte die Update-Abhängigkeiten nicht auflösen: '.$this->safeDetail($output))
-            );
-        }
+        $this->assertDryRunSuccessful($output, null === $processException && $process->isSuccessful(), $processException);
 
         $parsed = $this->parser->parse($output);
         $resolvedTargetVersion = $this->parser->targetContaoVersion($parsed['operations'], $currentContaoVersion);
@@ -210,6 +200,27 @@ final class UpdatePreparationService
                 'completed_at' => $completedAt->format(DATE_ATOM),
             ],
         ];
+    }
+
+    private function assertDryRunSuccessful(string $output, bool $successful, ?Throwable $processException): void
+    {
+        // Composer can continue with cached metadata after a rejected login.
+        $authenticationError = PackageConsistency::githubError($output);
+        if (null !== $authenticationError) {
+            throw new UpdatePreparationException($authenticationError);
+        }
+
+        if (null !== $processException) {
+            throw new UpdatePreparationException(
+                'Der Composer-Dry-Run konnte nicht abgeschlossen werden: '.$this->safeDetail($processException->getMessage())
+            );
+        }
+
+        if (!$successful) {
+            throw new UpdatePreparationException(
+                'Composer konnte die Update-Abhängigkeiten nicht auflösen: '.$this->safeDetail($output)
+            );
+        }
     }
 
     private function normalizeRequestedTargetVersion(?string $version): ?string
