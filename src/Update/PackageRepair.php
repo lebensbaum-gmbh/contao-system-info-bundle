@@ -38,6 +38,17 @@ final class PackageRepair
         return ['hash' => $hash, 'differences' => $diff, 'maintenance' => $this->guard->notice()];
     }
 
+    public function agent(?string $approval = null, ?string $backup = null): array
+    {
+        if (null !== $approval) {
+            IsolatedAgentUpdate::backup($this->projectDir, $backup ?? '', $this->credentials->getCredentials()['system_id']);
+        }
+        [$php] = $this->php->resolve();
+        [$prefix] = $this->preparation->resolveComposerCommand($php);
+
+        return IsolatedAgentUpdate::run($this->projectDir, $prefix, $php, $approval);
+    }
+
     private function lock(): array
     {
         return json_decode(file_get_contents($this->projectDir.'/composer.lock'), true, 512, JSON_THROW_ON_ERROR);

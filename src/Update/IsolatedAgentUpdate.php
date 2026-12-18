@@ -1,0 +1,251 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Lebensbaum\ContaoSystemInfoBundle\Update;
+
+use Lebensbaum\ContaoSystemInfoBundle\Maintenance\MaintenanceJobStore;
+use Lebensbaum\ContaoSystemInfoBundle\Maintenance\PublicAssetPermissionGuard;
+use Lebensbaum\ContaoSystemInfoBundle\Maintenance\WebsiteMaintenanceGuard;
+use RuntimeException;
+use Symfony\Component\Process\Process;
+use Throwable;
+
+/** Internal beta. Neither target nor Composer arguments come from an HTTP request. */
+final class IsolatedAgentUpdate
+{
+    public const PACKAGE = 'lebensbaum/contao-system-info-bundle';
+    public const TARGET = 'dev-feature/maintenance-repair-ui-20261215';
+    private const LEGACY = 'dev-feature/project-wide-update-plan';
+
+    private static function read(string $path): string
+    {
+        $raw = is_link($path) ? false : @file_get_contents($path);
+        if (!is_string($raw) || '' === $raw) {
+            throw new RuntimeException('Projektdatei nicht lesbar: '.basename($path));
+        }
+        return $raw;
+    }
+
+    private static function packages(array $list): array
+    {
+        $result = [];
+        foreach ($list as $item) {
+            $name = $item['name'] ?? '';
+            if (!is_string($name) || '' === $name || !is_string($item['version'] ?? null) || isset($result[$name])) {
+                throw new RuntimeException('Ungültiger oder doppelter Paketeintrag.');
+            }
+            $result[$name] = $item;
+        }
+        ksort($result);
+        return $result;
+    }
+
+    private static function identity(array $package): array
+    {
+        return [$package['version'], $package['source']['reference'] ?? null, $package['dist']['reference'] ?? null];
+    }
+
+    private static function verifyInstalled(string $dir, array $lock): void
+    {
+        $vendor = json_decode(self::read($dir.'/vendor/composer/installed.json'), true, 512, JSON_THROW_ON_ERROR);
+        $installed = self::packages($vendor['packages'] ?? $vendor);
+        $expected = self::packages($lock['packages']);
+        if (array_map(self::identity(...), $installed) !== array_map(self::identity(...), $expected)) {
+            throw new RuntimeException('Installierte Pakete weichen vom Produktionsstand der Lockdatei ab.');
+        }
+    }
+
+    public static function compare(array $before, array $after): array
+    {
+        $old = self::packages($before['packages']);
+        $new = self::packages($after['packages']);
+        $from = $old[self::PACKAGE] ?? [];
+        $to = $new[self::PACKAGE] ?? [];
+        unset($old[self::PACKAGE], $new[self::PACKAGE]);
+        if ($old !== $new || self::packages($before['packages-dev'] ?? []) !== self::packages($after['packages-dev'] ?? [])) {
+            throw new RuntimeException('Weitere Pakete würden geändert. Agentenwechsel abgebrochen.');
+        }
+        $ref = $to['source']['reference'] ?? '';
+        if (!in_array($from['version'] ?? null, [self::LEGACY, self::TARGET], true)
+            || ($to['version'] ?? null) !== self::TARGET
+            || !preg_match('/^[a-f0-9]{40}$/D', $ref)
+            || !preg_match('/^[a-f0-9]{40}$/D', $from['source']['reference'] ?? '')
+            || !preg_match('~^https://github\.com/lebensbaum-gmbh/contao-system-info-bundle(?:\.git)?$~iD', $to['source']['url'] ?? '')
+            || ($to['source']['type'] ?? '') !== 'git'
+            || ($to['dist']['reference'] ?? '') !== $ref
+            || ($to['dist']['type'] ?? '') !== 'zip'
+            || 0 !== strcasecmp($to['dist']['url'] ?? '', 'https://api.github.com/repos/lebensbaum-gmbh/contao-system-info-bundle/zipball/'.$ref)) {
+            throw new RuntimeException('Agentenquelle, Zweig oder Commit unzulässig.');
+        }
+        return ['from' => $from['source']['reference'], 'to' => $ref, 'current' => self::identity($from) === self::identity($to)];
+    }
+
+    private static function composer(array $prefix, string $cwd, array $args): void
+    {
+        $process = new Process(array_merge($prefix, $args, [
+            '--working-dir='.$cwd, '--no-interaction', '--no-progress', '--no-ansi', '--no-dev',
+        ]), $cwd, ['COMPOSER' => 'composer.json', 'COMPOSER_VENDOR_DIR' => false, 'COMPOSER_MEMORY_LIMIT' => '-1']);
+        $process->setTimeout(600);
+        $process->run();
+        $messages = $process->getOutput().$process->getErrorOutput();
+        if (preg_match('/Bad credentials|Could not authenticate against github\.com/i', $messages)) {
+            throw new RuntimeException('GitHub-Anmeldung abgelehnt.');
+        }
+        if (!$process->isSuccessful()) {
+            throw new RuntimeException('Composer konnte den Schritt '.$args[0].' nicht abschließen.');
+        }
+    }
+
+    private static function snapshot(string $dir): string
+    {
+        $hashes = [];
+        foreach (['composer.json', 'composer.lock', 'vendor/composer/installed.json'] as $name) {
+            $hashes[] = hash('sha256', self::read($dir.'/'.$name));
+        }
+        return hash('sha256', implode('', $hashes));
+    }
+
+    private static function write(string $path, string $contents): void
+    {
+        if (strlen($contents) !== file_put_contents($path, $contents, LOCK_EX)) {
+            throw new RuntimeException('Schreiben fehlgeschlagen.');
+        }
+    }
+
+    /** Caller holds the maintend lock. Applying requires an already verified backup. */
+    public static function run(string $dir, array $prefix, string $php, ?string $approval = null): array
+    {
+        if (file_exists($dir.'/var/maintenance.html') || is_link($dir.'/var/maintenance.html')) {
+            throw new RuntimeException('Wartungsseite bereits aktiv.');
+        }
+        $start = self::snapshot($dir);
+        $json = self::read($dir.'/composer.json');
+        $lock = self::read($dir.'/composer.lock');
+        $old = json_decode($lock, true, 512, JSON_THROW_ON_ERROR);
+        self::verifyInstalled($dir, $old);
+        $root = json_decode($json, false, 512, JSON_THROW_ON_ERROR);
+        $name = self::PACKAGE;
+        if (!in_array($root->require->{$name} ?? '', [self::LEGACY, self::TARGET], true)
+            || 'vendor' !== ($root->config->{'vendor-dir'} ?? 'vendor')) {
+            throw new RuntimeException('Nur direkte Beta-Agenten mit Standardverzeichnis werden unterstützt.');
+        }
+        $root->require->{$name} = self::TARGET;
+        $candidate = json_encode($root, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT)."\n";
+        $temp = $dir.'/var/.agent-'.bin2hex(random_bytes(12));
+        if (!mkdir($temp, 0700)) {
+            throw new RuntimeException('Temporäres Verzeichnis nicht verfügbar.');
+        }
+        try {
+            self::write($temp.'/composer.json', $candidate);
+            self::write($temp.'/composer.lock', $lock);
+            if (is_file($dir.'/auth.json')) {
+                self::write($temp.'/auth.json', self::read($dir.'/auth.json'));
+            }
+            self::composer($prefix, $temp, ['update', self::PACKAGE, '--no-install', '--no-scripts', '--no-plugins']);
+            $resolved = self::read($temp.'/composer.lock');
+            $next = json_decode($resolved, true, 512, JSON_THROW_ON_ERROR);
+            $plan = self::compare($old, $next);
+            if ($start !== self::snapshot($dir) || $candidate !== self::read($temp.'/composer.json')) {
+                throw new RuntimeException('Projekt während der Prüfung verändert.');
+            }
+            $plan['hash'] = hash('sha256', $start.hash('sha256', $candidate).hash('sha256', $resolved));
+            if (null === $approval) {
+                return $plan;
+            }
+            if ($plan['current'] || !hash_equals($plan['hash'], $approval)) {
+                throw new RuntimeException('Kein identischer freigegebener Agentenplan.');
+            }
+            // Resolve download/authentication errors before touching production files.
+            if (!mkdir($temp.'/vendor/composer', 0700, true)) {
+                throw new RuntimeException('Temporärer Paketstand nicht verfügbar.');
+            }
+            self::write($temp.'/vendor/composer/installed.json', self::read($dir.'/vendor/composer/installed.json'));
+            self::composer($prefix, $temp, ['install', '--download-only', '--no-plugins', '--no-scripts', '--prefer-dist']);
+            if ($resolved !== self::read($temp.'/composer.lock') || $start !== self::snapshot($dir)) {
+                throw new RuntimeException('Paketstand während des Downloads geändert.');
+            }
+
+            // Use the approved lock, never repeat "update" against the working project.
+            $guard = new WebsiteMaintenanceGuard($dir);
+            $assets = new PublicAssetPermissionGuard($dir);
+            $guard->run(static function () use ($dir, $start, $candidate, $resolved, $next, $prefix, $php, $assets): void {
+                if ($start !== self::snapshot($dir)) {
+                    throw new RuntimeException('Projektstand nicht mehr aktuell.');
+                }
+                self::write($dir.'/composer.json', $candidate);
+                self::write($dir.'/composer.lock', $resolved);
+                self::composer($prefix, $dir, ['install', '--no-plugins', '--no-scripts', '--prefer-dist', '--optimize-autoloader']);
+                self::verifyInstalled($dir, $next);
+                $clear = new Process([$php, $dir.'/vendor/bin/contao-console', 'cache:clear', '--env=prod', '--no-interaction'], $dir);
+                $clear->setTimeout(300);
+                $clear->run();
+                if (!$clear->isSuccessful() || $candidate !== self::read($dir.'/composer.json')
+                    || $resolved !== self::read($dir.'/composer.lock')) {
+                    throw new RuntimeException('Cache oder Integritätsprüfung fehlgeschlagen.');
+                }
+                self::verifyInstalled($dir, $next);
+                $assets->assertWebReadable();
+            }, true);
+
+            return $plan;
+        } finally {
+            foreach (['auth.json', 'composer.json', 'composer.lock', 'vendor/composer/installed.json'] as $name) {
+                if (is_file($temp.'/'.$name)) {
+                    unlink($temp.'/'.$name);
+                }
+            }
+            @rmdir($temp.'/vendor/composer');
+            @rmdir($temp.'/vendor');
+            @rmdir($temp);
+        }
+    }
+
+    public static function backup(string $dir, string $id, string $system): void
+    {
+        if (!preg_match('/^[a-f0-9]{32}$/D', $id) || !preg_match('/^[a-f0-9]{32}$/D', $system)) {
+            throw new RuntimeException('Ungültige Kennung.');
+        }
+        $path = $dir.'/var/domain-manager/backups/'.$id;
+        $data = json_decode(self::read($path.'/manifest.json'), true, 512, JSON_THROW_ON_ERROR);
+        $backup = $data['backup'] ?? [];
+        $time = strtotime($backup['completed_at'] ?? '') ?: 0;
+        if (($data['system_id'] ?? null) !== $system || ($backup['id'] ?? null) !== $id
+            || ($backup['status'] ?? null) !== 'completed' || $time < time() - 1800 || $time > time() + 60) {
+            throw new RuntimeException('Aktuelle vollständige Sicherung erforderlich.');
+        }
+        foreach (['database' => 'database.sql.gz', 'project' => 'project.zip'] as $key => $file) {
+            $archive = $path.'/'.$file;
+            if (!is_file($archive) || is_link($archive) || filesize($archive) < 1
+                || !hash_equals((string) ($backup[$key]['sha256'] ?? ''), (string) hash_file('sha256', $archive))) {
+                throw new RuntimeException('Sicherungsarchiv fehlt oder ist beschädigt.');
+            }
+        }
+    }
+}
+
+// One-time local bootstrap for older agents. Never expose a web installer.
+if ('cli' === PHP_SAPI && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE__) {
+    try {
+        $dir = getcwd();
+        require $dir.'/vendor/autoload.php';
+        $composer = $argv[1] ?? '';
+        if (!is_file($composer) || !in_array(count($argv), [2, 5], true)) {
+            throw new RuntimeException('Aufruf: php IsolatedAgentUpdate.php /pfad/composer.phar [Prüfsumme Sicherungs-ID System-ID]');
+        }
+        $prefix = [PHP_BINARY, realpath($composer)];
+        if (str_ends_with($composer, 'contao-manager.phar.php')) {
+            $prefix[] = 'composer';
+        }
+        (new MaintenanceJobStore($dir))->runWhenIdle(static function () use ($dir, $argv, $prefix): void {
+            if (isset($argv[2])) {
+                IsolatedAgentUpdate::backup($dir, $argv[3], $argv[4]);
+            }
+            $result = IsolatedAgentUpdate::run($dir, $prefix, PHP_BINARY, $argv[2] ?? null);
+            echo json_encode($result, JSON_THROW_ON_ERROR), PHP_EOL;
+        });
+    } catch (Throwable $e) {
+        fwrite(STDERR, 'Agentenwechsel abgebrochen. Paketstand und Wartungsseite prüfen. '.($e::class === RuntimeException::class ? $e->getMessage() : $e::class).PHP_EOL);
+        exit(1);
+    }
+}

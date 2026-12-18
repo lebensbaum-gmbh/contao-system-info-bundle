@@ -43,7 +43,7 @@ final class PackageRepairController
         $id = $body['request_id'] ?? null;
         $mode = $body['mode'] ?? null;
         if (!is_string($id) || !preg_match('/^[a-f0-9]{32}$/D', $id)
-            || !in_array($mode, ['inspect', 'apply', 'status'], true)) {
+            || !in_array($mode, ['inspect', 'apply', 'status', 'agent-plan', 'agent-apply'], true)) {
             return $this->reply(['error' => 'invalid_request'], 400);
         }
         $system = $credentials['system_id'];
@@ -52,19 +52,24 @@ final class PackageRepairController
             if ('status' === $mode) {
                 return $this->reply($base + ['progress' => $this->jobs->publicStatus($id, $system, 'repair')]);
             }
+            if ('agent-plan' === $mode) {
+                return $this->reply($base + ['agent' => $this->jobs->runWhenIdle(fn () => $this->repair->agent())]);
+            }
+            $agent = 'agent-apply' === $mode;
             $plan = $this->jobs->runWhenIdle(fn () => $this->repair->inspect());
             if ('inspect' === $mode) {
-                return $this->reply($base + ['plan' => $plan]);
+                return $this->reply($base + ['plan' => $plan, 'agent_update' => true]);
             }
             $hash = $body['hash'] ?? null;
             $backup = $body['backup_id'] ?? null;
             if (!is_string($backup) || !preg_match('/^[a-f0-9]{32}$/D', $backup)) {
                 return $this->reply(['error' => 'invalid_request'], 400);
             }
-            if (!is_string($hash) || !hash_equals($plan['hash'], $hash) || !$plan['differences'] || '' !== $plan['maintenance']) {
+            if (!is_string($hash) || !preg_match('/^[a-f0-9]{64}$/D', $hash)
+                || ($agent ? (bool) $plan['differences'] : (!hash_equals($plan['hash'], $hash) || !$plan['differences'])) || '' !== $plan['maintenance']) {
                 return $this->reply(['error' => 'repair_plan_changed'], 409);
             }
-            $this->jobs->createFromRequest($id, $system, 'repair', ['hash' => $hash, 'backup_id' => $backup]);
+            $this->jobs->createFromRequest($id, $system, 'repair', ['hash' => $hash, 'backup_id' => $backup, 'agent' => $agent]);
             try {
                 $this->launcher->launch($id);
             } catch (Throwable $e) {

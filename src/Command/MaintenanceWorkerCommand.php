@@ -86,6 +86,15 @@ final class MaintenanceWorkerCommand extends Command
                 if (null === $this->repair || !is_string($hash) || !preg_match('/^[a-f0-9]{64}$/D', $hash)) {
                     throw new RuntimeException('Ungültiger Reparaturauftrag.');
                 }
+                if (true === ($payload['agent'] ?? false)) {
+                    $backup = $payload['backup_id'] ?? '';
+                    $plan = $this->repair->agent($hash, $backup);
+                    $this->jobStore->progress($requestId, 'completed', 'success', 'Remote-Agent aktualisiert und geprüft.', [
+                        'backup_id' => $backup, 'agent_commit' => $plan['to'],
+                    ]);
+
+                    return Command::SUCCESS;
+                }
                 $backup = $this->repair->apply($hash, $payload['backup_id'] ?? '');
                 $this->jobStore->progress($requestId, 'completed', 'success', 'Paketstand geprüft und Datenbankmigration abgeschlossen.', ['backup_id' => $backup]);
 
