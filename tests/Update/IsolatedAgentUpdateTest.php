@@ -45,6 +45,15 @@ if ('update' === $argv[1]) {
     copy(__DIR__.'/next', 'composer.lock');
     exit(0);
 }
+if (in_array('--dry-run', $argv, true)) {
+    if (is_file(__DIR__.'/extra')) {
+        echo "Package operations: 1 install, 1 update, 0 removals\n";
+    } else {
+        echo "Package operations: 0 installs, 1 update, 0 removals\n";
+    }
+    echo "  - Upgrading lebensbaum/contao-system-info-bundle (old => new)\n";
+    exit(0);
+}
 if (in_array('--download-only', $argv, true)) {
     if (is_file(__DIR__.'/bad-auth')) { fwrite(STDERR, 'Bad credentials'); exit(1); }
     exit(0);
@@ -142,6 +151,18 @@ PHP);
             self::assertFileDoesNotExist($this->dir.'/var/maintenance.html');
             self::assertFileDoesNotExist($this->dir.'/started');
             self::assertSame(json_encode($this->base), file_get_contents($this->dir.'/composer.lock'));
+        }
+    }
+
+    public function testAdditionalInstallDespiteCleanLockDiffIsBlocked(): void
+    {
+        touch($this->dir.'/extra');
+        $this->expectExceptionMessage('nicht auf den Agenten begrenzt');
+        try {
+            $this->runPlan();
+        } finally {
+            self::assertFileDoesNotExist($this->dir.'/started');
+            self::assertFileDoesNotExist($this->dir.'/var/maintenance.html');
         }
     }
 

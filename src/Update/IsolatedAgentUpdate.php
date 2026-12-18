@@ -81,11 +81,11 @@ final class IsolatedAgentUpdate
         return ['from' => $from['source']['reference'], 'to' => $ref, 'current' => self::identity($from) === self::identity($to)];
     }
 
-    private static function composer(array $prefix, string $cwd, array $args): void
+    private static function composer(array $prefix, string $cwd, array $args, ?string $vendor = null): string
     {
         $process = new Process(array_merge($prefix, $args, [
             '--working-dir='.$cwd, '--no-interaction', '--no-progress', '--no-ansi', '--no-dev',
-        ]), $cwd, ['COMPOSER' => 'composer.json', 'COMPOSER_VENDOR_DIR' => false, 'COMPOSER_MEMORY_LIMIT' => '-1']);
+        ]), $cwd, ['COMPOSER' => 'composer.json', 'COMPOSER_VENDOR_DIR' => $vendor ?? false, 'COMPOSER_MEMORY_LIMIT' => '-1']);
         $process->setTimeout(600);
         $process->run();
         $messages = $process->getOutput().$process->getErrorOutput();
@@ -94,6 +94,15 @@ final class IsolatedAgentUpdate
         }
         if (!$process->isSuccessful()) {
             throw new RuntimeException('Composer konnte den Schritt '.$args[0].' nicht abschließen.');
+        }
+        return $messages;
+    }
+
+    public static function assertSingleOperation(string $output): void
+    {
+        if (!preg_match('/Package operations:\\s*0 installs?, 1 update, 0 removals?\\b/i', $output)
+            || !preg_match('/^\\s*- (?:Upgrading|Downgrading) '.preg_quote(self::PACKAGE, '/').' \\(/mi', $output)) {
+            throw new RuntimeException('Die Installation ist nicht auf den Agenten begrenzt.');
         }
     }
 
@@ -149,6 +158,10 @@ final class IsolatedAgentUpdate
             if ($start !== self::snapshot($dir) || $candidate !== self::read($temp.'/composer.json')) {
                 throw new RuntimeException('Projekt während der Prüfung verändert.');
             }
+            $options = ['install', '--no-plugins', '--no-scripts', '--prefer-dist'];
+            if (!$plan['current']) {
+                self::assertSingleOperation(self::composer($prefix, $temp, [...$options, '--dry-run'], $dir.'/vendor'));
+            }
             $plan['hash'] = hash('sha256', $start.hash('sha256', $candidate).hash('sha256', $resolved));
             if (null === $approval) {
                 return $plan;
@@ -157,11 +170,8 @@ final class IsolatedAgentUpdate
                 throw new RuntimeException('Kein identischer freigegebener Agentenplan.');
             }
             // Resolve download/authentication errors before touching production files.
-            if (!mkdir($temp.'/vendor/composer', 0700, true)) {
-                throw new RuntimeException('Temporärer Paketstand nicht verfügbar.');
-            }
-            self::write($temp.'/vendor/composer/installed.json', self::read($dir.'/vendor/composer/installed.json'));
-            self::composer($prefix, $temp, ['install', '--download-only', '--no-plugins', '--no-scripts', '--prefer-dist']);
+            self::composer($prefix, $temp, [...$options, '--download-only'], $dir.'/vendor');
+            self::assertSingleOperation(self::composer($prefix, $temp, [...$options, '--dry-run'], $dir.'/vendor'));
             if ($resolved !== self::read($temp.'/composer.lock') || $start !== self::snapshot($dir)) {
                 throw new RuntimeException('Paketstand während des Downloads geändert.');
             }
@@ -190,13 +200,11 @@ final class IsolatedAgentUpdate
 
             return $plan;
         } finally {
-            foreach (['auth.json', 'composer.json', 'composer.lock', 'vendor/composer/installed.json'] as $name) {
+            foreach (['auth.json', 'composer.json', 'composer.lock'] as $name) {
                 if (is_file($temp.'/'.$name)) {
                     unlink($temp.'/'.$name);
                 }
             }
-            @rmdir($temp.'/vendor/composer');
-            @rmdir($temp.'/vendor');
             @rmdir($temp);
         }
     }
