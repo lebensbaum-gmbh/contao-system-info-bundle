@@ -127,6 +127,27 @@ PHP);
         }
     }
 
+    public function testDiagnosticNamesFailedFieldsWithoutDisclosingCredentials(): void
+    {
+        $agent = &$this->next['packages'][0];
+        $agent['source']['url'] = 'git@github.com:lebensbaum-gmbh/contao-system-info-bundle.git';
+        $agent['dist']['reference'] = str_repeat('c', 40);
+        $agent['dist']['url'] = 'https://private-token@example.test/test.zip?secret=hidden';
+        try {
+            Agent::compare($this->base, $this->next);
+            self::fail('Untrusted metadata accepted');
+        } catch (RuntimeException $error) {
+            self::assertSame('Fehler bei der Agentenprüfung für Git-Quelle (SSH statt HTTPS), Archiv-Commit, GitHub-Archivadresse.', $error->getMessage());
+        }
+    }
+
+    public function testMissingArchiveReportsAllArchiveFields(): void
+    {
+        unset($this->next['packages'][0]['dist']);
+        $this->expectExceptionMessage('Archiv-Commit, Archivtyp (zip), GitHub-Archivadresse');
+        Agent::compare($this->base, $this->next);
+    }
+
     public function testCommitDriftRejectsApproval(): void
     {
         $plan = $this->runPlan();

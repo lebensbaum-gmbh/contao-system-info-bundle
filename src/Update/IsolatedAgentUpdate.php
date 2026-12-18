@@ -67,16 +67,27 @@ final class IsolatedAgentUpdate
             throw new RuntimeException('Weitere Pakete würden geändert. Agentenwechsel abgebrochen.');
         }
         $ref = $to['source']['reference'] ?? '';
-        if (!in_array($from['version'] ?? null, [self::LEGACY, self::TARGET], true)
-            || ($to['version'] ?? null) !== self::TARGET
-            || !preg_match('/^[a-f0-9]{40}$/D', $ref)
-            || !preg_match('/^[a-f0-9]{40}$/D', $from['source']['reference'] ?? '')
-            || !preg_match('~^https://github\.com/lebensbaum-gmbh/contao-system-info-bundle(?:\.git)?$~iD', $to['source']['url'] ?? '')
-            || ($to['source']['type'] ?? '') !== 'git'
-            || ($to['dist']['reference'] ?? '') !== $ref
-            || ($to['dist']['type'] ?? '') !== 'zip'
-            || 0 !== strcasecmp($to['dist']['url'] ?? '', 'https://api.github.com/repos/lebensbaum-gmbh/contao-system-info-bundle/zipball/'.$ref)) {
-            throw new RuntimeException('Agentenquelle, Zweig oder Commit unzulässig.');
+        $source = $to['source']['url'] ?? '';
+        $dist = $to['dist']['url'] ?? '';
+        // Report only fixed labels. Composer URLs may contain private credentials.
+        $ssh = is_string($source) && preg_match('~^(?:git@github\.com:|ssh://git@github\.com/)lebensbaum-gmbh/contao-system-info-bundle(?:\.git)?$~iD', $source);
+        $checks = [
+            'installierter Zweig' => in_array($from['version'] ?? null, [self::LEGACY, self::TARGET], true),
+            'Zielzweig' => ($to['version'] ?? null) === self::TARGET,
+            'installierter Commit' => is_string($from['source']['reference'] ?? null)
+                && preg_match('/^[a-f0-9]{40}$/D', $from['source']['reference']),
+            'Ziel-Commit' => is_string($ref) && preg_match('/^[a-f0-9]{40}$/D', $ref),
+            ($ssh ? 'Git-Quelle (SSH statt HTTPS)' : 'Git-Quelle (HTTPS-Repository)') => is_string($source)
+                && preg_match('~^https://github\.com/lebensbaum-gmbh/contao-system-info-bundle(?:\.git)?$~iD', $source),
+            'Quelltyp (git)' => ($to['source']['type'] ?? '') === 'git',
+            'Archiv-Commit' => ($to['dist']['reference'] ?? '') === $ref,
+            'Archivtyp (zip)' => ($to['dist']['type'] ?? '') === 'zip',
+            'GitHub-Archivadresse' => is_string($ref) && is_string($dist)
+                && 0 === strcasecmp($dist, 'https://api.github.com/repos/lebensbaum-gmbh/contao-system-info-bundle/zipball/'.$ref),
+        ];
+        $failed = array_keys(array_filter($checks, static fn (bool $valid): bool => !$valid));
+        if ($failed) {
+            throw new RuntimeException('Fehler bei der Agentenprüfung für '.implode(', ', $failed).'.');
         }
         return ['from' => $from['source']['reference'], 'to' => $ref, 'current' => self::identity($from) === self::identity($to)];
     }
