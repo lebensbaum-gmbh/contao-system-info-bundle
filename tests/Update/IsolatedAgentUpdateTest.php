@@ -45,6 +45,13 @@ if ('update' === $argv[1]) {
     copy(__DIR__.'/next', 'composer.lock');
     exit(0);
 }
+if (is_file(__DIR__.'/expect-plugin')) {
+    $file = getenv('COMPOSER');
+    $cfg = json_decode(file_get_contents($file), true);
+    if (getcwd() !== __DIR__ || in_array('--no-plugins', $argv, true)
+        || is_file(dirname($file).'/auth.json')
+        || ($cfg['config']['allow-plugins'] ?? null) !== ['contao-components/installer' => true, '*' => false]) exit(7);
+}
 if (in_array('--dry-run', $argv, true)) {
     if (is_file(__DIR__.'/extra')) {
         echo "Package operations: 1 install, 1 update, 0 removals\n";
@@ -78,6 +85,18 @@ PHP);
     {
         file_put_contents($this->dir.'/next', json_encode($this->next));
         return Agent::run($this->dir, $this->prefix, PHP_BINARY, $hash);
+    }
+
+    public function testInstallerPermissionIsTemporaryAndDoesNotChangeLocalAuth(): void
+    {
+        file_put_contents($this->dir.'/auth.json', 'private');
+        file_put_contents($this->dir.'/next', json_encode($this->next));
+        touch($this->dir.'/expect-plugin');
+        $plan = Agent::run($this->dir, $this->prefix, PHP_BINARY, null, true, true);
+        Agent::run($this->dir, $this->prefix, PHP_BINARY, $plan['hash'], true, true);
+        self::assertSame('private', file_get_contents($this->dir.'/auth.json'));
+        self::assertStringNotContainsString('allow-plugins', file_get_contents($this->dir.'/composer.json'));
+        self::assertSame([], glob($this->dir.'/var/.agent-*'));
     }
 
     public function testApprovedAgentOnlyInstall(): void

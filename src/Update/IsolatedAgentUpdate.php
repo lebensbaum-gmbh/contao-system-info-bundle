@@ -92,11 +92,17 @@ final class IsolatedAgentUpdate
         return ['from' => $from['source']['reference'], 'to' => $ref, 'current' => self::identity($from) === self::identity($to)];
     }
 
-    private static function composer(array $prefix, string $cwd, array $args, ?string $vendor = null): string
+    private static function composer(array $prefix, string $cwd, array $args, ?string $manifest = null): string
     {
+        $env = ['COMPOSER' => $manifest ?? 'composer.json', 'COMPOSER_VENDOR_DIR' => false, 'COMPOSER_MEMORY_LIMIT' => '-1'];
+        if (null !== $manifest) {
+            // Prevent global plugins from running during the narrowly scoped install.
+            $env['COMPOSER_HOME'] = dirname($manifest).'/home';
+            $env['COMPOSER_VENDOR_DIR'] = $cwd.'/vendor';
+        }
         $process = new Process(array_merge($prefix, $args, [
             '--working-dir='.$cwd, '--no-interaction', '--no-progress', '--no-ansi', '--no-dev',
-        ]), $cwd, ['COMPOSER' => 'composer.json', 'COMPOSER_VENDOR_DIR' => $vendor ?? false, 'COMPOSER_MEMORY_LIMIT' => '-1']);
+        ]), $cwd, $env);
         $process->setTimeout(600);
         $process->run();
         $messages = $process->getOutput().$process->getErrorOutput();
@@ -113,7 +119,11 @@ final class IsolatedAgentUpdate
     {
         if (!preg_match('/Package operations:\\s*0 installs?, 1 update, 0 removals?\\b/i', $output)
             || !preg_match('/^\\s*- (?:Upgrading|Downgrading) '.preg_quote(self::PACKAGE, '/').' \\(/mi', $output)) {
-            throw new RuntimeException('Die Installation ist nicht auf den Agenten begrenzt.');
+            $detail = 'Composer-Ausgabe nicht eindeutig.';
+            if (preg_match('/Package operations:\\s*(\\d+) installs?, (\\d+) updates?, (\\d+) removals?/i', $output, $counts)) {
+                $detail = sprintf('%d Installationen, %d Updates, %d Entfernungen.', $counts[1], $counts[2], $counts[3]);
+            }
+            throw new RuntimeException('Die Installation ist nicht auf den Agenten begrenzt. '.$detail);
         }
     }
 
@@ -134,7 +144,7 @@ final class IsolatedAgentUpdate
     }
 
     /** Caller holds the maintend lock. Applying requires an already verified backup. */
-    public static function run(string $dir, array $prefix, string $php, ?string $approval = null): array
+    public static function run(string $dir, array $prefix, string $php, ?string $approval = null, bool $allowInstaller = false, bool $publicAgent = false): array
     {
         if (file_exists($dir.'/var/maintenance.html') || is_link($dir.'/var/maintenance.html')) {
             throw new RuntimeException('Wartungsseite bereits aktiv.');
@@ -153,13 +163,16 @@ final class IsolatedAgentUpdate
         $root->require->{$name} = self::TARGET;
         $candidate = json_encode($root, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT)."\n";
         $temp = $dir.'/var/.agent-'.bin2hex(random_bytes(12));
+        $installer = 'contao-components/installer';
+        $trusted = $root->config->{'allow-plugins'} ?? null;
+        $allowInstaller = $allowInstaller || (is_object($trusted) && true === ($trusted->{$installer} ?? false));
         if (!mkdir($temp, 0700)) {
             throw new RuntimeException('Temporäres Verzeichnis nicht verfügbar.');
         }
         try {
             self::write($temp.'/composer.json', $candidate);
             self::write($temp.'/composer.lock', $lock);
-            if (is_file($dir.'/auth.json')) {
+            if (!$publicAgent && is_file($dir.'/auth.json')) {
                 self::write($temp.'/auth.json', self::read($dir.'/auth.json'));
             }
             self::composer($prefix, $temp, ['update', self::PACKAGE, '--no-install', '--no-scripts', '--no-plugins']);
@@ -169,11 +182,28 @@ final class IsolatedAgentUpdate
             if ($start !== self::snapshot($dir) || $candidate !== self::read($temp.'/composer.json')) {
                 throw new RuntimeException('Projekt während der Prüfung verändert.');
             }
-            $options = ['install', '--no-plugins', '--no-scripts', '--prefer-dist'];
-            if (!$plan['current']) {
-                self::assertSingleOperation(self::composer($prefix, $temp, [...$options, '--dry-run'], $dir.'/vendor'));
+            $options = ['install', '--no-scripts', '--prefer-dist'];
+            if (!$allowInstaller) {
+                $options[] = '--no-plugins';
             }
-            $plan['hash'] = hash('sha256', $start.hash('sha256', $candidate).hash('sha256', $resolved));
+            // Keep the original root constraints and lock hash. Plugin permissions
+            // are scoped to a disposable manifest, never the project or global config.
+            $root->config ??= new \stdClass();
+            $root->config->{'allow-plugins'} = (object) [$installer => $allowInstaller, '*' => false];
+            $manifest = $temp.'/install.json';
+            $installJson = json_encode($root, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
+            self::write($manifest, $installJson);
+            self::write($temp.'/install.lock', $resolved);
+            $install = static function (string $option) use ($manifest, $installJson, $resolved, $prefix, $dir, $options): string {
+                if (self::read($manifest) !== $installJson || self::read(dirname($manifest).'/install.lock') !== $resolved) {
+                    throw new RuntimeException('Temporärer Paketplan verändert.');
+                }
+                return self::composer($prefix, $dir, [...$options, $option], $manifest);
+            };
+            if (!$plan['current']) {
+                self::assertSingleOperation($install('--dry-run'));
+            }
+            $plan['hash'] = hash('sha256', $start.hash('sha256', $candidate).hash('sha256', $resolved).hash('sha256', $installJson).(int) $publicAgent);
             if (null === $approval) {
                 return $plan;
             }
@@ -181,8 +211,8 @@ final class IsolatedAgentUpdate
                 throw new RuntimeException('Kein identischer freigegebener Agentenplan.');
             }
             // Resolve download/authentication errors before touching production files.
-            self::composer($prefix, $temp, [...$options, '--download-only'], $dir.'/vendor');
-            self::assertSingleOperation(self::composer($prefix, $temp, [...$options, '--dry-run'], $dir.'/vendor'));
+            $install('--download-only');
+            self::assertSingleOperation($install('--dry-run'));
             if ($resolved !== self::read($temp.'/composer.lock') || $start !== self::snapshot($dir)) {
                 throw new RuntimeException('Paketstand während des Downloads geändert.');
             }
@@ -190,13 +220,13 @@ final class IsolatedAgentUpdate
             // Use the approved lock, never repeat "update" against the working project.
             $guard = new WebsiteMaintenanceGuard($dir);
             $assets = new PublicAssetPermissionGuard($dir);
-            $guard->run(static function () use ($dir, $start, $candidate, $resolved, $next, $prefix, $php, $assets): void {
+            $guard->run(static function () use ($dir, $start, $candidate, $resolved, $next, $install, $php, $assets): void {
                 if ($start !== self::snapshot($dir)) {
                     throw new RuntimeException('Projektstand nicht mehr aktuell.');
                 }
                 self::write($dir.'/composer.json', $candidate);
                 self::write($dir.'/composer.lock', $resolved);
-                self::composer($prefix, $dir, ['install', '--no-plugins', '--no-scripts', '--prefer-dist', '--optimize-autoloader']);
+                $install('--optimize-autoloader');
                 self::verifyInstalled($dir, $next);
                 $clear = new Process([$php, $dir.'/vendor/bin/contao-console', 'cache:clear', '--env=prod', '--no-interaction'], $dir);
                 $clear->setTimeout(300);
@@ -211,10 +241,21 @@ final class IsolatedAgentUpdate
 
             return $plan;
         } finally {
-            foreach (['auth.json', 'composer.json', 'composer.lock'] as $name) {
+            foreach (['auth.json', 'composer.json', 'composer.lock', 'install.json', 'install.lock'] as $name) {
                 if (is_file($temp.'/'.$name)) {
                     unlink($temp.'/'.$name);
                 }
+            }
+            if (is_dir($temp.'/home') && !is_link($temp.'/home')) {
+                $files = new \RecursiveIteratorIterator(new \RecursiveDirectoryIterator($temp.'/home', \FilesystemIterator::SKIP_DOTS), \RecursiveIteratorIterator::CHILD_FIRST);
+                foreach ($files as $item) {
+                    if ($item->isLink() || !$item->isDir()) {
+                        unlink($item->getPathname());
+                    } else {
+                        rmdir($item->getPathname());
+                    }
+                }
+                rmdir($temp.'/home');
             }
             @rmdir($temp);
         }
@@ -248,19 +289,22 @@ if ('cli' === PHP_SAPI && realpath($_SERVER['SCRIPT_FILENAME'] ?? '') === __FILE
     try {
         $dir = getcwd();
         require $dir.'/vendor/autoload.php';
+        $allowInstaller = in_array('--contao-installer', $argv, true);
+        $publicAgent = in_array('--skip-project-auth', $argv, true);
+        $argv = array_values(array_diff($argv, ['--contao-installer', '--skip-project-auth']));
         $composer = $argv[1] ?? '';
         if (!is_file($composer) || !in_array(count($argv), [2, 5], true)) {
-            throw new RuntimeException('Aufruf: php IsolatedAgentUpdate.php /pfad/composer.phar [Prüfsumme Sicherungs-ID System-ID]');
+            throw new RuntimeException('Aufruf: php IsolatedAgentUpdate.php /pfad/composer.phar [--contao-installer] [--skip-project-auth] [Prüfsumme Sicherungs-ID System-ID]');
         }
         $prefix = [PHP_BINARY, realpath($composer)];
         if (str_ends_with($composer, 'contao-manager.phar.php')) {
             $prefix[] = 'composer';
         }
-        (new MaintenanceJobStore($dir))->runWhenIdle(static function () use ($dir, $argv, $prefix): void {
+        (new MaintenanceJobStore($dir))->runWhenIdle(static function () use ($dir, $argv, $prefix, $allowInstaller, $publicAgent): void {
             if (isset($argv[2])) {
                 IsolatedAgentUpdate::backup($dir, $argv[3], $argv[4]);
             }
-            $result = IsolatedAgentUpdate::run($dir, $prefix, PHP_BINARY, $argv[2] ?? null);
+            $result = IsolatedAgentUpdate::run($dir, $prefix, PHP_BINARY, $argv[2] ?? null, $allowInstaller, $publicAgent);
             echo json_encode($result, JSON_THROW_ON_ERROR), PHP_EOL;
         });
     } catch (Throwable $e) {
