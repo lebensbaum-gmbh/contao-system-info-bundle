@@ -95,6 +95,14 @@ final class MaintenanceWorkerCommand extends Command
 
                     return Command::SUCCESS;
                 }
+                if (in_array($payload['mode'] ?? '', ['pins-apply', 'cache-apply'], true)) {
+                    $backup = $payload['backup_id'] ?? '';
+                    $this->repair->correct($payload['mode'], $hash, $backup);
+                    $this->jobStore->progress($requestId, 'completed', 'success', 'Korrektur abgeschlossen und geprüft.', [
+                        'backup_id' => $backup, 'mode' => $payload['mode'],
+                    ]);
+                    return Command::SUCCESS;
+                }
                 $backup = $this->repair->apply($hash, $payload['backup_id'] ?? '');
                 $this->jobStore->progress($requestId, 'completed', 'success', 'Paketstand geprüft und Datenbankmigration abgeschlossen.', ['backup_id' => $backup]);
 

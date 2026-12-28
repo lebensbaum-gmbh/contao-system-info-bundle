@@ -43,7 +43,7 @@ final class PackageRepairController
         $id = $body['request_id'] ?? null;
         $mode = $body['mode'] ?? null;
         if (!is_string($id) || !preg_match('/^[a-f0-9]{32}$/D', $id)
-            || !in_array($mode, ['inspect', 'apply', 'status', 'agent-plan', 'agent-apply'], true)) {
+            || !in_array($mode, ['inspect', 'apply', 'status', 'agent-plan', 'agent-apply', 'pins-apply', 'cache-apply'], true)) {
             return $this->reply(['error' => 'invalid_request'], 400);
         }
         $system = $credentials['system_id'];
@@ -65,11 +65,15 @@ final class PackageRepairController
             if (!is_string($backup) || !preg_match('/^[a-f0-9]{32}$/D', $backup)) {
                 return $this->reply(['error' => 'invalid_request'], 400);
             }
+            $correction = in_array($mode, ['pins-apply', 'cache-apply'], true);
+            $validPlan = $agent ? !$plan['differences'] : ($correction
+                ? $mode === ($plan['correction']['mode'] ?? '') && ($plan['correction']['hash'] ?? '') === $hash
+                : $plan['hash'] === $hash && (bool) $plan['differences']);
             if (!is_string($hash) || !preg_match('/^[a-f0-9]{64}$/D', $hash)
-                || ($agent ? (bool) $plan['differences'] : (!hash_equals($plan['hash'], $hash) || !$plan['differences'])) || '' !== $plan['maintenance']) {
+                || !$validPlan || '' !== $plan['maintenance']) {
                 return $this->reply(['error' => 'repair_plan_changed'], 409);
             }
-            $this->jobs->createFromRequest($id, $system, 'repair', ['hash' => $hash, 'backup_id' => $backup, 'agent' => $agent]);
+            $this->jobs->createFromRequest($id, $system, 'repair', ['hash' => $hash, 'backup_id' => $backup, 'agent' => $agent, 'mode' => $mode]);
             try {
                 $this->launcher->launch($id);
             } catch (Throwable $e) {

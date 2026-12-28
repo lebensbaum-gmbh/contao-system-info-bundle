@@ -65,6 +65,15 @@ final class UpdatePreparationService
         if (null !== $requestedTargetVersion) {
             $policy = $this->policy->evaluate($currentContaoVersion, $requestedTargetVersion);
 
+            if ($policy['allowed'] && version_compare(ltrim($requestedTargetVersion, 'vV'), ltrim($currentContaoVersion, 'vV'), '>')) {
+                $pins = PatchConstraints::pins($composerJson, $composerLock);
+                if ($pins) {
+                    $policy = ['allowed' => false, 'reason' => sprintf(
+                        'Ziel %s durch feste Versionsvorgaben in composer.json blockiert. Unter „Wartung und Pakete prüfen“ folgende Anpassung separat bestätigen. %s',
+                        $requestedTargetVersion, implode(', ', PatchConstraints::changes($pins))
+                    )];
+                }
+            }
             if (!$policy['allowed']) {
                 return [
                     'system_id' => $systemId,

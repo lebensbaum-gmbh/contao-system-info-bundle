@@ -18,6 +18,10 @@ final class SystemInfoProvider
         'update_prepare',
         'update_install',
         'update_progress',
+        'package_repair',
+        'agent_update',
+        'patch_requirements',
+        'cache_repair',
     ];
 
     public function __construct(

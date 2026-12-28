@@ -25,17 +25,93 @@ final class PackageRepair
     ) {
     }
 
-    /** @return array{hash:string,differences:list<string>,maintenance:string} */
+    /** @return array{hash:string,differences:list<string>,maintenance:string,correction?:array} */
     public function inspect(): array
     {
         $hash = $this->fingerprint();
         $lock = $this->lock();
         $diff = PackageConsistency::differences($this->projectDir, $lock);
+        $plan = ['hash' => $hash, 'differences' => $diff, 'maintenance' => $this->guard->notice()];
+        if (!$diff && '' === $plan['maintenance']) {
+            $pins = PatchConstraints::pins(json_decode(file_get_contents($this->projectDir.'/composer.json'), true, 512, JSON_THROW_ON_ERROR), $lock);
+            $failure = $this->cacheFailure();
+            if ($failure || $pins) {
+                $mode = $failure ? 'cache-apply' : 'pins-apply';
+                $changes = $failure ? [$failure] : PatchConstraints::changes($pins);
+                $plan['correction'] = ['mode' => $mode, 'changes' => $changes,
+                    'hash' => hash('sha256', $mode.$hash.json_encode($changes, JSON_THROW_ON_ERROR))];
+            }
+        }
         if (!hash_equals($hash, $this->fingerprint())) {
             throw new RuntimeException('Paketstand während der Prüfung geändert.');
         }
 
-        return ['hash' => $hash, 'differences' => $diff, 'maintenance' => $this->guard->notice()];
+        return $plan;
+    }
+
+    /** Only a fresh production kernel failure counts. Never interpret historic log entries as proof. */
+    private function cacheFailure(bool $verify = false): ?string
+    {
+        $cli = $this->projectDir.'/vendor/bin/contao-console';
+        if (!$verify && (!is_dir($this->projectDir.'/var/cache/prod') || !is_file($cli))) {
+            return null;
+        }
+        [$php] = $this->php->resolve();
+        $check = new Process([$php, $cli, 'list', '--raw', '--env=prod', '--no-debug', '--no-ansi', '--no-interaction'],
+            $this->projectDir, ['APP_ENV' => 'prod', 'APP_DEBUG' => '0']);
+        $check->setTimeout(45);
+        $check->run();
+        if ($check->isSuccessful()) {
+            return null;
+        }
+        if ($verify) {
+            throw new RuntimeException('Produktionscache nach Neuaufbau nicht bestätigt.');
+        }
+        $error = $check->getErrorOutput()."\n".$check->getOutput();
+        if (!str_contains($error, '/var/cache/prod/')) {
+            return null;
+        }
+        if (preg_match('~CspHandlerFactory::__construct\(\).{0,80}Argument #2.{0,200}UrlGeneratorInterface.{0,60}int given~s', $error)) {
+            return 'CspHandlerFactory erhält im aktuellen Produktionscache eine Zahl statt eines URL-Generators.';
+        }
+        if (preg_match('~PrettyErrorScreenListener::__construct\(\).{0,40}7 passed.{0,512}8 expected~s', $error)) {
+            return 'Der aktuelle Produktionscache übergibt 7 statt 8 Argumenten an PrettyErrorScreenListener.';
+        }
+        return null;
+    }
+
+    public function correct(string $mode, string $hash, string $backup): void
+    {
+        IsolatedAgentUpdate::backup($this->projectDir, $backup, $this->credentials->getCredentials()['system_id']);
+        $plan = $this->inspect();
+        $correction = $plan['correction'] ?? [];
+        if (!in_array($mode, ['pins-apply', 'cache-apply'], true)
+            || $mode !== ($correction['mode'] ?? '') || !hash_equals($correction['hash'] ?? '', $hash)) {
+            throw new RuntimeException('Korrektur nicht mehr eindeutig bestätigt.');
+        }
+        [$php] = $this->php->resolve();
+        $this->guard->run(function () use ($mode, $plan, $php): void {
+            $manifest = file_get_contents($this->projectDir.'/composer.json');
+            $lock = file_get_contents($this->projectDir.'/composer.lock');
+            if (!hash_equals($plan['hash'], $this->fingerprint())) {
+                throw new RuntimeException('Projektstand inzwischen geändert.');
+            }
+            if ('pins-apply' === $mode) {
+                [$prefix] = $this->preparation->resolveComposerCommand($php);
+                PatchConstraints::apply($this->projectDir, $prefix, $manifest, $lock);
+            } else {
+                $setup = new Process([$php, $this->projectDir.'/vendor/bin/contao-setup', '--no-ansi', '--no-interaction'],
+                    $this->projectDir, ['APP_ENV' => 'prod', 'APP_DEBUG' => '0']);
+                $setup->setTimeout(300);
+                $setup->run();
+                if (!$setup->isSuccessful() || !hash_equals($plan['hash'], $this->fingerprint())) {
+                    throw new RuntimeException('Cache-Neuaufbau fehlgeschlagen oder Paketstand verändert.');
+                }
+                $this->cacheFailure(true);
+                $this->assets->assertWebReadable();
+            }
+            PackageConsistency::verify($this->projectDir, $this->lock());
+        }, true);
     }
 
     public function agent(?string $approval = null, ?string $backup = null): array

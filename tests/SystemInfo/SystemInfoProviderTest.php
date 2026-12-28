@@ -34,7 +34,7 @@ final class SystemInfoProviderTest extends TestCase
         self::assertIsString($data['system_info_version']);
         self::assertNotSame('', $data['system_info_version']);
         self::assertSame(
-            ['backup', 'restore', 'update_prepare', 'update_install', 'update_progress'],
+            ['backup', 'restore', 'update_prepare', 'update_install', 'update_progress', 'package_repair', 'agent_update', 'patch_requirements', 'cache_repair'],
             $data['capabilities']
         );
         self::assertSame(self::SYSTEM_ID, $data['system_id']);

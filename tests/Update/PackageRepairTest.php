@@ -79,6 +79,84 @@ STUB);
         rmdir($this->dir);
     }
 
+    public function testSevenExactPinsRequireApprovalAndDoNotChangeInstalledPackages(): void
+    {
+        $require = [];
+        $packages = [];
+        foreach (['calendar', 'comments', 'faq', 'listing', 'manager', 'news', 'newsletter', 'core'] as $name) {
+            $package = 'contao/'.$name.'-bundle';
+            $packages[] = ['name' => $package, 'version' => '5.3.51', 'type' => 'metapackage'];
+            if ('core' !== $name) {
+                $require[$package] = '5.3.51';
+            }
+        }
+        $json = json_encode(['require' => $require], JSON_UNESCAPED_SLASHES);
+        $lock = json_encode(['content-hash' => hash('md5', json_encode(['require' => $require])),
+            'packages' => $packages, 'packages-dev' => [], 'aliases' => [], 'minimum-stability' => 'stable',
+            'stability-flags' => [], 'prefer-stable' => true, 'prefer-lowest' => false, 'platform' => [], 'platform-dev' => []]);
+        file_put_contents($this->dir.'/composer.json', $json);
+        file_put_contents($this->dir.'/composer.lock', $lock);
+        file_put_contents($this->dir.'/vendor/composer/installed.json', $lock);
+        $php = new PhpCliResolver($this->dir, PHP_BINARY);
+        $service = new UpdatePreparationService(new ComposerDryRunParser(), new UpdatePolicy(), $this->dir, $php);
+        $result = $service->prepare(str_repeat('a', 32), str_repeat('b', 32), '5.3.57')['update_preparation'];
+        self::assertSame('blocked', $result['status']);
+        self::assertStringContainsString('5.3.57', $result['blocked_reason']);
+        foreach (array_keys($require) as $name) {
+            self::assertStringContainsString($name.' · 5.3.51 → 5.3.*', $result['blocked_reason']);
+        }
+        $plan = $this->service->inspect()['correction'];
+        self::assertSame('pins-apply', $plan['mode']);
+        self::assertCount(7, $plan['changes']);
+        self::assertSame($json, file_get_contents($this->dir.'/composer.json'));
+        try {
+            $this->service->correct('cache-apply', $plan['hash'], $this->backup);
+            self::fail('Mismatched approval accepted');
+        } catch (RuntimeException $e) {
+            self::assertStringContainsString('bestätigt', $e->getMessage());
+        }
+        $phar = getenv('MAINTEND_TEST_COMPOSER_PHAR');
+        if ($phar) {
+            copy($phar, $this->dir.'/composer.phar');
+        } else {
+            file_put_contents($this->dir.'/composer.phar', '<?php exit("validate" === $argv[1] && in_array("--check-lock", $argv, true) ? 0 : 1);');
+        }
+        $this->service->correct('pins-apply', $plan['hash'], $this->backup);
+        self::assertSame(str_replace('5.3.51', '5.3.*', $json), file_get_contents($this->dir.'/composer.json'));
+        self::assertSame($lock, file_get_contents($this->dir.'/vendor/composer/installed.json'));
+        self::assertSame($packages, json_decode(file_get_contents($this->dir.'/composer.lock'), true)['packages']);
+        self::assertArrayNotHasKey('correction', $this->service->inspect());
+        self::assertFileDoesNotExist($this->dir.'/var/maintenance.html');
+    }
+
+    public function testCacheRepairNeedsFreshSpecificFailureAndBackup(): void
+    {
+        $dir = $this->dir;
+        copy($dir.'/composer.lock', $dir.'/vendor/composer/installed.json');
+        mkdir($dir.'/var/cache/prod', 0700, true);
+        $cli = $dir.'/vendor/bin/contao-console';
+        file_put_contents($cli, '<?php echo "Unrelated error /var/cache/prod/"; exit(1);');
+        self::assertArrayNotHasKey('correction', $this->service->inspect());
+        file_put_contents($cli, '<?php echo "PrettyErrorScreenListener::__construct(), 7 passed in /var/cache/prod/file.php and exactly 8 expected";exit(1);');
+        self::assertSame('cache-apply', $this->service->inspect()['correction']['mode']);
+        file_put_contents($cli, '<?php if (is_file("rebuilt")) exit(0); echo "CspHandlerFactory::__construct(): Argument #2 must be of type UrlGeneratorInterface, int given, called in /var/cache/prod/file.php";exit(1);');
+        file_put_contents($dir.'/vendor/bin/contao-setup', '<?php if (!file_exists("var/maintenance.html")) exit(1); touch("rebuilt");');
+        $plan = $this->service->inspect()['correction'];
+        self::assertSame('cache-apply', $plan['mode']);
+        self::assertFileDoesNotExist($dir.'/rebuilt');
+        try {
+            $this->service->correct('cache-apply', $plan['hash'], 'wrong');
+            self::fail('Missing backup accepted');
+        } catch (RuntimeException) {
+            self::assertFileDoesNotExist($dir.'/rebuilt');
+        }
+        $this->service->correct('cache-apply', $plan['hash'], $this->backup);
+        self::assertFileExists($dir.'/rebuilt');
+        self::assertArrayNotHasKey('correction', $this->service->inspect());
+        self::assertFileDoesNotExist($dir.'/var/maintenance.html');
+        self::assertFileDoesNotExist($dir.'/migration');
+    }
+
     public function testConfirmedRepairUsesInstallThenMigration(): void
     {
         $plan = $this->service->inspect();
