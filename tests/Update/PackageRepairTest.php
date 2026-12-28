@@ -14,6 +14,7 @@ use Lebensbaum\ContaoSystemInfoBundle\Security\SecretCipher;
 use Lebensbaum\ContaoSystemInfoBundle\Update\ComposerDryRunParser;
 use Lebensbaum\ContaoSystemInfoBundle\Update\PackageRepair;
 use Lebensbaum\ContaoSystemInfoBundle\Update\PhpCliResolver;
+use Lebensbaum\ContaoSystemInfoBundle\Update\ProductionCacheCheck;
 use Lebensbaum\ContaoSystemInfoBundle\Update\UpdateInstallationFinalizer;
 use Lebensbaum\ContaoSystemInfoBundle\Update\UpdatePolicy;
 use Lebensbaum\ContaoSystemInfoBundle\Update\UpdatePreparationService;
@@ -129,6 +130,34 @@ STUB);
         self::assertFileDoesNotExist($this->dir.'/var/maintenance.html');
     }
 
+    public function testOnlyActiveGeneratedCallsAreCheckedEvenWhenConsoleBoots(): void
+    {
+        $prod = $this->dir.'/var/cache/prod';
+        $kernel = 'Contao_ManagerBundle_HttpKernel_ContaoKernelProdContainer.php';
+        mkdir($prod.'/ContainerActive', 0700, true);
+        mkdir($prod.'/ContainerOld', 0700, true);
+        file_put_contents($prod.'/'.$kernel, "<?php include __DIR__.'/ContainerActive/".$kernel."';");
+        $csp = \Contao\CoreBundle\Routing\ResponseContext\Csp\CspHandlerFactory::class;
+        $listener = \Contao\CoreBundle\EventListener\PrettyErrorScreenListener::class;
+        $badCsp = 'new \\'.$csp.'(getParser($a, $b), 3072, $logger);';
+        $badListener = 'new \\'.$listener.'(true, $a, make($x, $y), $b, $c, $d, $e);';
+        file_put_contents($prod.'/ContainerOld/'.$kernel, $badCsp."\n".$badListener);
+        $service = $prod.'/ContainerActive/getContao_Routing_ResponseContext_CspHandlerFactoryService.php';
+        $active = $prod.'/ContainerActive/'.$kernel;
+        file_put_contents($active, str_replace('$d, $e', '$d, $e, $f', $badListener));
+        file_put_contents($service, str_replace('3072', '$url, 3072', $badCsp)."\n// ".$badCsp);
+        self::assertNull(ProductionCacheCheck::mismatch($this->dir));
+        file_put_contents($service, $badCsp);
+        $requiresUrl = method_exists($csp, '__construct')
+            && (string) ((new \ReflectionMethod($csp, '__construct'))->getParameters()[1] ?? null)?->getType() === \Symfony\Component\Routing\Generator\UrlGeneratorInterface::class;
+        self::assertSame($requiresUrl ? ProductionCacheCheck::CSP : null, ProductionCacheCheck::mismatch($this->dir));
+        unlink($service);
+        file_put_contents($active, $badListener);
+        $requiresEight = method_exists($listener, '__construct')
+            && 8 === (new \ReflectionMethod($listener, '__construct'))->getNumberOfRequiredParameters();
+        self::assertSame($requiresEight ? ProductionCacheCheck::LISTENER : null, ProductionCacheCheck::mismatch($this->dir));
+    }
+
     public function testCacheRepairNeedsFreshSpecificFailureAndBackup(): void
     {
         $dir = $this->dir;
@@ -139,7 +168,7 @@ STUB);
         self::assertArrayNotHasKey('correction', $this->service->inspect());
         file_put_contents($cli, '<?php echo "PrettyErrorScreenListener::__construct(), 7 passed in /var/cache/prod/file.php and exactly 8 expected";exit(1);');
         self::assertSame('cache-apply', $this->service->inspect()['correction']['mode']);
-        file_put_contents($cli, '<?php if (is_file("rebuilt")) exit(0); echo "CspHandlerFactory::__construct(): Argument #2 must be of type UrlGeneratorInterface, int given, called in /var/cache/prod/file.php";exit(1);');
+        file_put_contents($cli, '<?php if (in_array("--no-debug", $argv, true)) exit(2); if (is_file("rebuilt")) exit(0); echo "CspHandlerFactory::__construct(): Argument #2 must be of type UrlGeneratorInterface, int given, called in /var/cache/prod/file.php";exit(1);');
         file_put_contents($dir.'/vendor/bin/contao-setup', '<?php if (!file_exists("var/maintenance.html")) exit(1); touch("rebuilt");');
         $plan = $this->service->inspect()['correction'];
         self::assertSame('cache-apply', $plan['mode']);

@@ -49,15 +49,21 @@ final class PackageRepair
         return $plan;
     }
 
-    /** Only a fresh production kernel failure counts. Never interpret historic log entries as proof. */
+    /** Check active HTTP wiring as well as a fresh console boot. Ignore historic logs. */
     private function cacheFailure(bool $verify = false): ?string
     {
         $cli = $this->projectDir.'/vendor/bin/contao-console';
         if (!$verify && (!is_dir($this->projectDir.'/var/cache/prod') || !is_file($cli))) {
             return null;
         }
+        if (null !== ($problem = ProductionCacheCheck::mismatch($this->projectDir))) {
+            if ($verify) {
+                throw new RuntimeException('Cache-Neuaufbau hat die Abweichung nicht behoben.');
+            }
+            return $problem;
+        }
         [$php] = $this->php->resolve();
-        $check = new Process([$php, $cli, 'list', '--raw', '--env=prod', '--no-debug', '--no-ansi', '--no-interaction'],
+        $check = new Process([$php, $cli, 'list', '--raw', '--env=prod', '--no-ansi', '--no-interaction'],
             $this->projectDir, ['APP_ENV' => 'prod', 'APP_DEBUG' => '0']);
         $check->setTimeout(45);
         $check->run();
@@ -72,10 +78,10 @@ final class PackageRepair
             return null;
         }
         if (preg_match('~CspHandlerFactory::__construct\(\).{0,80}Argument #2.{0,200}UrlGeneratorInterface.{0,60}int given~s', $error)) {
-            return 'CspHandlerFactory erhält im aktuellen Produktionscache eine Zahl statt eines URL-Generators.';
+            return ProductionCacheCheck::CSP;
         }
         if (preg_match('~PrettyErrorScreenListener::__construct\(\).{0,40}7 passed.{0,512}8 expected~s', $error)) {
-            return 'Der aktuelle Produktionscache übergibt 7 statt 8 Argumenten an PrettyErrorScreenListener.';
+            return ProductionCacheCheck::LISTENER;
         }
         return null;
     }
