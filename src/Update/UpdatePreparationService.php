@@ -98,7 +98,8 @@ final class UpdatePreparationService
             }
         }
 
-        $packageArguments = $this->updatePackageArguments($composerJson, $requestedTargetVersion);
+        $audit = PackageAudit::run($commandPrefix, $this->projectDir, $composerLock);
+        $packageArguments = PackageAudit::extend($this->updatePackageArguments($composerJson, $requestedTargetVersion), $audit);
 
         if ([] === $packageArguments) {
             throw new UpdatePreparationException('In der composer.json wurden keine aktualisierbaren Composer-Pakete gefunden.');
@@ -158,6 +159,7 @@ final class UpdatePreparationService
             );
         }
 
+        PackageConsistency::verify($this->projectDir, $composerLock);
         $output = trim($process->getOutput()."\n".$process->getErrorOutput());
 
         $this->assertDryRunSuccessful($output, null === $processException && $process->isSuccessful(), $processException);
@@ -200,6 +202,7 @@ final class UpdatePreparationService
                 'php_version' => PHP_VERSION,
                 'php_cli_version' => $phpCliVersion,
                 'composer_driver' => $composerDriver,
+                'audit' => $audit,
                 'summary' => $parsed['summary'],
                 'operations' => $parsed['operations'],
                 'blocked_reason' => $policy['reason'],

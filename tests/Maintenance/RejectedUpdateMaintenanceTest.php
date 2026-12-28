@@ -56,6 +56,10 @@ final class RejectedUpdateMaintenanceTest extends TestCase
         file_put_contents($this->directory.'/composer.phar', <<<'PHP'
 <?php
 file_put_contents(__DIR__.'/composer-called', 'yes');
+if ('audit' === $argv[1]) {
+    echo '{"advisories": []}';
+    exit(0);
+}
 if (in_array('--dry-run', $argv, true)) {
     if (is_file(__DIR__.'/change-installed')) {
         file_put_contents(__DIR__.'/vendor/composer/installed.json', '{"packages":[]}');

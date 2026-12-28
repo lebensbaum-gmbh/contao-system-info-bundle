@@ -126,7 +126,8 @@ final class UpdateInstallationService
             throw new UpdateInstallationException('In der composer.json wurden keine direkt eingebundenen Contao-Pakete gefunden.');
         }
 
-        $packageArguments = $this->updatePackageArguments($composerJson, $targetVersion);
+        // Use the fresh local preflight only. Never accept extra package names from the caller.
+        $packageArguments = PackageAudit::extend($this->updatePackageArguments($composerJson, $targetVersion), $prepared['audit'] ?? []);
 
         if ([] === $packageArguments) {
             throw new UpdateInstallationException('In der composer.json wurden keine aktualisierbaren Composer-Pakete gefunden.');

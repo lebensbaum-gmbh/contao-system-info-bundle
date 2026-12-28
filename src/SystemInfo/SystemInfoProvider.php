@@ -22,6 +22,7 @@ final class SystemInfoProvider
         'agent_update',
         'patch_requirements',
         'cache_repair',
+        'package_audit',
     ];
 
     public function __construct(

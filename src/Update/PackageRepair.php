@@ -49,6 +49,18 @@ final class PackageRepair
         return $plan;
     }
 
+    public function audit(): array
+    {
+        $hash = $this->fingerprint();
+        $lock = $this->lock();
+        PackageConsistency::verify($this->projectDir, $lock);
+        [$php] = $this->php->resolve();
+        [$prefix] = $this->preparation->resolveComposerCommand($php);
+        $audit = PackageAudit::run($prefix, $this->projectDir, $lock);
+
+        return hash_equals($hash, $this->fingerprint()) ? $audit : ['status' => 'unavailable'];
+    }
+
     /** Check active HTTP wiring as well as a fresh console boot. Ignore historic logs. */
     private function cacheFailure(bool $verify = false): ?string
     {

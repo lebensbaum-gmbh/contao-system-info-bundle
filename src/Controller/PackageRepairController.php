@@ -43,7 +43,7 @@ final class PackageRepairController
         $id = $body['request_id'] ?? null;
         $mode = $body['mode'] ?? null;
         if (!is_string($id) || !preg_match('/^[a-f0-9]{32}$/D', $id)
-            || !in_array($mode, ['inspect', 'apply', 'status', 'agent-plan', 'agent-apply', 'pins-apply', 'cache-apply'], true)) {
+            || !in_array($mode, ['audit', 'inspect', 'apply', 'status', 'agent-plan', 'agent-apply', 'pins-apply', 'cache-apply'], true)) {
             return $this->reply(['error' => 'invalid_request'], 400);
         }
         $system = $credentials['system_id'];
@@ -52,13 +52,16 @@ final class PackageRepairController
             if ('status' === $mode) {
                 return $this->reply($base + ['progress' => $this->jobs->publicStatus($id, $system, 'repair')]);
             }
+            if ('audit' === $mode) {
+                return $this->reply($base + ['audit' => $this->jobs->runWhenIdle(fn () => $this->repair->audit())]);
+            }
             if ('agent-plan' === $mode) {
                 return $this->reply($base + ['agent' => $this->jobs->runWhenIdle(fn () => $this->repair->agent())]);
             }
             $agent = 'agent-apply' === $mode;
             $plan = $this->jobs->runWhenIdle(fn () => $this->repair->inspect());
             if ('inspect' === $mode) {
-                return $this->reply($base + ['plan' => $plan, 'agent_update' => true]);
+                return $this->reply($base + ['plan' => $plan, 'agent_update' => true, 'can_audit' => true]);
             }
             $hash = $body['hash'] ?? null;
             $backup = $body['backup_id'] ?? null;
