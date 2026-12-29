@@ -62,8 +62,11 @@ final class UpdatePreparationService
         [$phpCli, $phpCliVersion] = $this->resolvePhpCli();
         [$commandPrefix, $composerDriver] = $this->resolveComposerCommand($phpCli);
 
-        if (null !== $requestedTargetVersion) {
-            $policy = $this->policy->evaluate($currentContaoVersion, $requestedTargetVersion);
+        $plugins = ComposerPluginPermissions::inspect($composerJson, $composerLock);
+        if ('ok' !== $plugins['state'] || null !== $requestedTargetVersion) {
+            $policy = 'ok' !== $plugins['state']
+                ? ['allowed' => false, 'reason' => $plugins['message']]
+                : $this->policy->evaluate($currentContaoVersion, $requestedTargetVersion);
 
             if ($policy['allowed'] && version_compare(ltrim($requestedTargetVersion, 'vV'), ltrim($currentContaoVersion, 'vV'), '>')) {
                 $pins = PatchConstraints::pins($composerJson, $composerLock);
@@ -82,7 +85,8 @@ final class UpdatePreparationService
                         'id' => $requestId,
                         'status' => 'blocked',
                         'current_contao_version' => $currentContaoVersion,
-                        'target_contao_version' => $requestedTargetVersion,
+                        'target_contao_version' => $requestedTargetVersion ?? $currentContaoVersion,
+                        'plugin_state' => $plugins['state'],
                         'php_version' => PHP_VERSION,
                         'php_cli_version' => $phpCliVersion,
                         'composer_driver' => $composerDriver,
@@ -112,6 +116,7 @@ final class UpdatePreparationService
             [
                 '--with-all-dependencies',
                 '--minimal-changes',
+                '--working-dir='.$this->projectDir,
                 '--no-install',
                 '--no-scripts',
                 '--no-dev',
@@ -127,7 +132,7 @@ final class UpdatePreparationService
         $process = new Process(
             $command,
             $this->projectDir,
-            ['COMPOSER_MEMORY_LIMIT' => '-1']
+            ['COMPOSER' => 'composer.json', 'PWD' => $this->projectDir, 'COMPOSER_MEMORY_LIMIT' => '-1']
         );
         $process->setTimeout(self::PROCESS_TIMEOUT);
 
@@ -203,6 +208,7 @@ final class UpdatePreparationService
                 'php_cli_version' => $phpCliVersion,
                 'composer_driver' => $composerDriver,
                 'audit' => $audit,
+                'plugin_state' => $plugins['state'],
                 'summary' => $parsed['summary'],
                 'operations' => $parsed['operations'],
                 'blocked_reason' => $policy['reason'],

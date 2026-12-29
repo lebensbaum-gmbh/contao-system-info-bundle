@@ -80,6 +80,21 @@ PHP);
         $this->removeDirectory($this->directory);
     }
 
+    public function testMissingPluginGrantBlocksQueuedInstallBeforeComposer(): void
+    {
+        $file = $this->directory.'/composer.lock';
+        $lock = json_decode(file_get_contents($file), true);
+        $lock['packages'][] = ['name' => 'contao/manager-plugin', 'type' => 'composer-plugin', 'version' => '2.13.6'];
+        file_put_contents($file, json_encode($lock));
+        copy($file, $this->directory.'/vendor/composer/installed.json');
+        $this->payload['composer_lock_sha256'] = hash_file('sha256', $file);
+        self::assertSame(Command::FAILURE, $this->runWorker());
+        self::assertFileDoesNotExist($this->directory.'/composer-called');
+        self::assertFileDoesNotExist($this->directory.'/var/maintenance.html');
+        self::assertStringContainsString('contao/manager-plugin', $this->jobs->read(self::ID)['message']);
+        $this->jobs->assertIdle();
+    }
+
     public function testChangedComposerFilesRejectBeforeComposerAndReleaseTheWebsite(): void
     {
         // This is the IONOS test: change the requirement after approving its plan.

@@ -10,6 +10,7 @@ use Lebensbaum\ContaoSystemInfoBundle\Security\ActionRequestAuthenticator;
 use Lebensbaum\ContaoSystemInfoBundle\Security\CredentialStore;
 use Lebensbaum\ContaoSystemInfoBundle\Maintenance\MaintenanceJobStore;
 use Lebensbaum\ContaoSystemInfoBundle\Maintenance\MaintenanceJobLauncher;
+use Lebensbaum\ContaoSystemInfoBundle\Update\UpdateInstallationException;
 use Lebensbaum\ContaoSystemInfoBundle\Update\UpdateInstallationFinalizer;
 use Lebensbaum\ContaoSystemInfoBundle\Update\UpdateInstallationService;
 use Lebensbaum\ContaoSystemInfoBundle\Update\UpdateProgressStore;
@@ -70,9 +71,15 @@ final class UpdateInstallationController
         }
 
         try {
-            $this->jobStore->createFromRequest($requestId, $credentials['system_id'], 'update', $payload);
+            $this->jobStore->createFromRequest($requestId, $credentials['system_id'], 'update', $payload, function (): void {
+                if (null !== ($reason = $this->updateInstallationService->pluginBlock())) {
+                    throw new UpdateInstallationException($reason);
+                }
+            });
             $this->writeProgress($requestId, 'preflight', 'pending', 'CLI-Auftrag wartet auf Ausführung.');
             $this->jobLauncher->launch($requestId);
+        } catch (UpdateInstallationException $exception) {
+            return $this->createResponse(['error' => 'composer_plugins_blocked', 'detail' => $exception->getMessage()], Response::HTTP_CONFLICT);
         } catch (MaintenanceConflictException $exception) {
             return $this->createResponse([
                 'error' => 'maintenance_busy',

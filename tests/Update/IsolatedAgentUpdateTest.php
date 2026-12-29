@@ -45,12 +45,13 @@ if ('update' === $argv[1]) {
     copy(__DIR__.'/next', 'composer.lock');
     exit(0);
 }
-if (is_file(__DIR__.'/expect-plugin')) {
+if (is_file(__DIR__.'/expect-plugin') || is_file(__DIR__.'/expect-no-plugin')) {
     $file = getenv('COMPOSER');
     $cfg = json_decode(file_get_contents($file), true);
-    if (getcwd() !== __DIR__ || in_array('--no-plugins', $argv, true)
+    $allow = is_file(__DIR__.'/expect-plugin');
+    if (getcwd() !== __DIR__ || $allow === in_array('--no-plugins', $argv, true)
         || is_file(dirname($file).'/auth.json')
-        || ($cfg['config']['allow-plugins'] ?? null) !== ['contao-components/installer' => true, '*' => false]) exit(7);
+        || ($cfg['config']['allow-plugins'] ?? null) !== ['contao-components/installer' => $allow, '*' => false]) exit(7);
 }
 if (in_array('--dry-run', $argv, true)) {
     if (is_file(__DIR__.'/extra')) {
@@ -99,6 +100,45 @@ PHP);
         self::assertSame([], glob($this->dir.'/var/.agent-*'));
     }
 
+    public function testExistingProjectRulesApplyOnlyToTheContaoInstallerInFirstMatchOrder(): void
+    {
+        $name = 'contao-components/installer';
+        foreach ([
+            [true, true],
+            [[$name => true, '*' => false], true],
+            [['contao-components/*' => true, '*' => false], true],
+            [['other/plugin' => true, 'contao-*/*' => true], true],
+            [[$name => false, '*' => true], false],
+            [['contao-components/*' => false, $name => true], false],
+            [['*' => false, $name => true], false],
+            [['contao/manager-plugin' => true], false],
+            [['contao-components/installe?' => true], false],
+            [false, false],
+        ] as [$rules, $expected]) {
+            $project = json_decode(file_get_contents($this->dir.'/composer.json'), true);
+            $project['config']['allow-plugins'] = $rules;
+            $json = json_encode($project, JSON_THROW_ON_ERROR);
+            file_put_contents($this->dir.'/composer.json', $json);
+            $marker = $this->dir.($expected ? '/expect-plugin' : '/expect-no-plugin');
+            touch($marker);
+            self::assertFalse($this->runPlan()['current']);
+            self::assertSame($json, file_get_contents($this->dir.'/composer.json'));
+            self::assertFileDoesNotExist($this->dir.'/started');
+            unlink($marker);
+        }
+    }
+
+    public function testTemporaryInstallerOptionCannotOverrideAnExplicitDenial(): void
+    {
+        $project = json_decode(file_get_contents($this->dir.'/composer.json'), true);
+        $project['config']['allow-plugins'] = ['contao-components/*' => false];
+        file_put_contents($this->dir.'/composer.json', json_encode($project, JSON_THROW_ON_ERROR));
+        file_put_contents($this->dir.'/next', json_encode($this->next));
+        touch($this->dir.'/expect-no-plugin');
+        self::assertFalse(Agent::run($this->dir, $this->prefix, PHP_BINARY, null, true)['current']);
+        self::assertFileDoesNotExist($this->dir.'/started');
+    }
+
     public function testApprovedAgentOnlyInstall(): void
     {
         $plan = $this->runPlan();
@@ -108,6 +148,25 @@ PHP);
         self::assertSame(json_encode($this->next), file_get_contents($this->dir.'/vendor/composer/installed.json'));
         self::assertFileDoesNotExist($this->dir.'/var/maintenance.html');
         self::assertSame([], glob($this->dir.'/var/.agent-*'));
+    }
+
+    public function testGroupPermissionDoesNotOverrideAnAdditionalComponentOperation(): void
+    {
+        $project = json_decode(file_get_contents($this->dir.'/composer.json'), true);
+        $project['config']['allow-plugins'] = ['contao-components/*' => true];
+        $json = json_encode($project, JSON_THROW_ON_ERROR);
+        file_put_contents($this->dir.'/composer.json', $json);
+        touch($this->dir.'/expect-plugin');
+        touch($this->dir.'/extra');
+        $this->expectExceptionMessage('nicht auf den Agenten begrenzt');
+        try {
+            $this->runPlan();
+        } finally {
+            self::assertFileDoesNotExist($this->dir.'/started');
+            self::assertSame($json, file_get_contents($this->dir.'/composer.json'));
+            self::assertSame(json_encode($this->base), file_get_contents($this->dir.'/composer.lock'));
+            self::assertFileDoesNotExist($this->dir.'/var/maintenance.html');
+        }
     }
 
     public function testMirrorPlanWith115UpdatesAndOneInstallCannotReachInstallation(): void

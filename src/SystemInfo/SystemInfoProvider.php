@@ -23,6 +23,7 @@ final class SystemInfoProvider
         'patch_requirements',
         'cache_repair',
         'package_audit',
+        'composer_plugins',
     ];
 
     public function __construct(

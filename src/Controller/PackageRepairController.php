@@ -43,7 +43,7 @@ final class PackageRepairController
         $id = $body['request_id'] ?? null;
         $mode = $body['mode'] ?? null;
         if (!is_string($id) || !preg_match('/^[a-f0-9]{32}$/D', $id)
-            || !in_array($mode, ['audit', 'inspect', 'apply', 'status', 'agent-plan', 'agent-apply', 'pins-apply', 'cache-apply'], true)) {
+            || !in_array($mode, ['audit', 'inspect', 'plugins-check', 'apply', 'status', 'agent-plan', 'agent-apply', ...PackageRepair::CORRECTIONS], true)) {
             return $this->reply(['error' => 'invalid_request'], 400);
         }
         $system = $credentials['system_id'];
@@ -51,6 +51,9 @@ final class PackageRepairController
         try {
             if ('status' === $mode) {
                 return $this->reply($base + ['progress' => $this->jobs->publicStatus($id, $system, 'repair')]);
+            }
+            if ('plugins-check' === $mode) {
+                return $this->reply($base + ['plugins' => $this->jobs->runWhenIdle(fn () => $this->repair->checkPlugins())]);
             }
             if ('audit' === $mode) {
                 return $this->reply($base + ['audit' => $this->jobs->runWhenIdle(fn () => $this->repair->audit())]);
@@ -68,10 +71,10 @@ final class PackageRepairController
             if (!is_string($backup) || !preg_match('/^[a-f0-9]{32}$/D', $backup)) {
                 return $this->reply(['error' => 'invalid_request'], 400);
             }
-            $correction = in_array($mode, ['pins-apply', 'cache-apply'], true);
+            $correction = in_array($mode, PackageRepair::CORRECTIONS, true);
             $validPlan = $agent ? !$plan['differences'] : ($correction
                 ? $mode === ($plan['correction']['mode'] ?? '') && ($plan['correction']['hash'] ?? '') === $hash
-                : $plan['hash'] === $hash && (bool) $plan['differences']);
+                : 'ok' === $plan['plugins']['state'] && $plan['hash'] === $hash && (bool) $plan['differences']);
             if (!is_string($hash) || !preg_match('/^[a-f0-9]{64}$/D', $hash)
                 || !$validPlan || '' !== $plan['maintenance']) {
                 return $this->reply(['error' => 'repair_plan_changed'], 409);

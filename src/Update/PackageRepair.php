@@ -13,6 +13,8 @@ use Symfony\Component\Process\Process;
 
 final class PackageRepair
 {
+    public const CORRECTIONS = ['pins-apply', 'cache-apply', 'plugins-apply'];
+
     public function __construct(
         private readonly string $projectDir,
         private readonly WebsiteMaintenanceGuard $guard,
@@ -25,15 +27,26 @@ final class PackageRepair
     ) {
     }
 
-    /** @return array{hash:string,differences:list<string>,maintenance:string,correction?:array} */
+    /** @return array{hash:string,differences:list<string>,maintenance:string,plugins:array,correction?:array} */
     public function inspect(): array
     {
         $hash = $this->fingerprint();
         $lock = $this->lock();
         $diff = PackageConsistency::differences($this->projectDir, $lock);
         $plan = ['hash' => $hash, 'differences' => $diff, 'maintenance' => $this->guard->notice()];
-        if (!$diff && '' === $plan['maintenance']) {
-            $pins = PatchConstraints::pins(json_decode(file_get_contents($this->projectDir.'/composer.json'), true, 512, JSON_THROW_ON_ERROR), $lock);
+        $manifest = json_decode(file_get_contents($this->projectDir.'/composer.json'), true, 512, JSON_THROW_ON_ERROR);
+        $plan['plugins'] = ComposerPluginPermissions::inspect($manifest, $lock);
+        if ('missing' === $plan['plugins']['state'] && !$diff && '' === $plan['maintenance']) {
+            try {
+                $proposal = ComposerPluginGrant::proposal($this->projectDir, $lock, $plan['plugins']['missing']);
+                $plan['correction'] = ['mode' => 'plugins-apply', 'changes' => $proposal['changes'],
+                    'hash' => hash('sha256', 'plugins-apply'.$hash.json_encode($proposal, JSON_THROW_ON_ERROR))];
+            } catch (\Throwable) {
+                $plan['plugins']['state'] = 'review';
+                $plan['plugins']['message'] = 'Freigabe fehlt für '.implode(', ', $plan['plugins']['missing']).'. Version, Herkunft, Dateien oder Schreibrechte nicht bestätigt. Bitte manuell prüfen.';
+            }
+        } elseif ('ok' === $plan['plugins']['state'] && !$diff && '' === $plan['maintenance']) {
+            $pins = PatchConstraints::pins($manifest, $lock);
             $failure = $this->cacheFailure();
             if ($failure || $pins) {
                 $mode = $failure ? 'cache-apply' : 'pins-apply';
@@ -47,6 +60,23 @@ final class PackageRepair
         }
 
         return $plan;
+    }
+
+    /** Fast check before a potentially rotating security backup. No CLI process is started. */
+    public function checkPlugins(): array
+    {
+        $hash = $this->fingerprint();
+        $lock = $this->lock();
+        PackageConsistency::verify($this->projectDir, $lock);
+        $raw = file_get_contents($this->projectDir.'/composer.json');
+        $result = ComposerPluginPermissions::inspect(json_decode($raw, true, 512, JSON_THROW_ON_ERROR), $lock);
+        $result['composer_json_sha256'] = hash('sha256', $raw);
+        $result['composer_lock_sha256'] = hash_file('sha256', $this->projectDir.'/composer.lock');
+        if ('' !== $this->guard->notice() || !hash_equals($hash, $this->fingerprint())) {
+            throw new RuntimeException('Wartung aktiv oder Paketstand während der Prüfung geändert.');
+        }
+
+        return $result;
     }
 
     public function audit(): array
@@ -103,11 +133,18 @@ final class PackageRepair
         IsolatedAgentUpdate::backup($this->projectDir, $backup, $this->credentials->getCredentials()['system_id']);
         $plan = $this->inspect();
         $correction = $plan['correction'] ?? [];
-        if (!in_array($mode, ['pins-apply', 'cache-apply'], true)
+        if (!in_array($mode, self::CORRECTIONS, true)
             || $mode !== ($correction['mode'] ?? '') || !hash_equals($correction['hash'] ?? '', $hash)) {
             throw new RuntimeException('Korrektur nicht mehr eindeutig bestätigt.');
         }
         [$php] = $this->php->resolve();
+        if ('plugins-apply' === $mode) {
+            [$prefix] = $this->preparation->resolveComposerCommand($php);
+            ComposerPluginGrant::apply($this->projectDir, $prefix, $plan, fn (): bool =>
+                '' === $this->guard->notice() && hash_equals($plan['hash'], $this->fingerprint()));
+
+            return;
+        }
         $this->guard->run(function () use ($mode, $plan, $php): void {
             $manifest = file_get_contents($this->projectDir.'/composer.json');
             $lock = file_get_contents($this->projectDir.'/composer.lock');
@@ -152,6 +189,9 @@ final class PackageRepair
     public function apply(string $hash, ?string $backupId = null): string
     {
         $preview = $this->inspect();
+        if ('ok' !== $preview['plugins']['state']) {
+            throw new RuntimeException($preview['plugins']['message']);
+        }
         if (!hash_equals($preview['hash'], $hash) || !$preview['differences'] || '' !== $preview['maintenance']) {
             throw new RuntimeException('Paketstand geändert oder Wartungsseite aktiv. Keine Reparatur gestartet.');
         }

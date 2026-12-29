@@ -17,6 +17,7 @@ final class IsolatedAgentUpdate
     public const PACKAGE = 'lebensbaum/contao-system-info-bundle';
     public const TARGET = 'dev-feature/maintenance-repair-ui-20261215';
     private const LEGACY = 'dev-feature/project-wide-update-plan';
+    private const INSTALLER = 'contao-components/installer';
 
     private static function read(string $path): string
     {
@@ -92,6 +93,25 @@ final class IsolatedAgentUpdate
         return ['from' => $from['source']['reference'], 'to' => $ref, 'current' => self::identity($from) === self::identity($to)];
     }
 
+    /** Shared with the preflight. Keep this helper here so the single-file CLI bootstrap also works on older agents. */
+    public static function pluginDecision(string $name, mixed $rules): ?bool
+    {
+        if (is_bool($rules) || null === $rules) {
+            return $rules;
+        }
+        if (!is_object($rules) && !is_array($rules)) {
+            return false;
+        }
+        foreach ($rules as $pattern => $allowed) {
+            $regex = str_replace('\*', '.*', preg_quote((string) $pattern, '~'));
+            if (1 === preg_match('~^'.$regex.'$~iD', $name)) {
+                return true === $allowed;
+            }
+        }
+
+        return null;
+    }
+
     private static function composer(array $prefix, string $cwd, array $args, ?string $manifest = null): string
     {
         $env = ['COMPOSER' => $manifest ?? 'composer.json', 'COMPOSER_VENDOR_DIR' => false, 'COMPOSER_MEMORY_LIMIT' => '-1'];
@@ -163,9 +183,7 @@ final class IsolatedAgentUpdate
         $root->require->{$name} = self::TARGET;
         $candidate = json_encode($root, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT)."\n";
         $temp = $dir.'/var/.agent-'.bin2hex(random_bytes(12));
-        $installer = 'contao-components/installer';
-        $trusted = $root->config->{'allow-plugins'} ?? null;
-        $allowInstaller = $allowInstaller || (is_object($trusted) && true === ($trusted->{$installer} ?? false));
+        $allowInstaller = self::pluginDecision(self::INSTALLER, $root->config->{'allow-plugins'} ?? null) ?? $allowInstaller;
         if (!mkdir($temp, 0700)) {
             throw new RuntimeException('Temporäres Verzeichnis nicht verfügbar.');
         }
@@ -189,7 +207,7 @@ final class IsolatedAgentUpdate
             // Keep the original root constraints and lock hash. Plugin permissions
             // are scoped to a disposable manifest, never the project or global config.
             $root->config ??= new \stdClass();
-            $root->config->{'allow-plugins'} = (object) [$installer => $allowInstaller, '*' => false];
+            $root->config->{'allow-plugins'} = (object) [self::INSTALLER => $allowInstaller, '*' => false];
             $manifest = $temp.'/install.json';
             $installJson = json_encode($root, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES);
             self::write($manifest, $installJson);

@@ -80,6 +80,38 @@ STUB);
         rmdir($this->dir);
     }
 
+    public function testUnverifiedPluginCannotBeActivatedEvenWithAValidBackup(): void
+    {
+        $manifest = '{"require":{"contao/core-bundle":"5.7.*"}}';
+        $lock = json_encode(['packages' => [
+            ['name' => 'contao/core-bundle', 'version' => '5.7.20'],
+            ['name' => 'contao/manager-plugin', 'type' => 'composer-plugin', 'version' => '2.13.6'],
+        ]]);
+        file_put_contents($this->dir.'/composer.json', $manifest);
+        file_put_contents($this->dir.'/composer.lock', $lock);
+        file_put_contents($this->dir.'/vendor/composer/installed.json', $lock);
+        $php = new PhpCliResolver($this->dir, PHP_BINARY);
+        $prepare = new UpdatePreparationService(new ComposerDryRunParser(), new UpdatePolicy(), $this->dir, $php);
+        $response = $prepare->prepare(str_repeat('a', 32), str_repeat('b', 32))['update_preparation'];
+        self::assertSame('blocked', $response['status']);
+        self::assertSame('missing', $response['plugin_state']);
+        self::assertStringContainsString('contao/manager-plugin', $response['blocked_reason']);
+        self::assertSame('missing', $this->service->checkPlugins()['state']);
+        $plan = $this->service->inspect();
+        self::assertSame('review', $plan['plugins']['state']);
+        self::assertArrayNotHasKey('correction', $plan);
+        try {
+            $this->service->correct('plugins-apply', $plan['hash'], $this->backup);
+            self::fail('Unverified plugin accepted.');
+        } catch (RuntimeException $exception) {
+            self::assertStringContainsString('nicht mehr eindeutig', $exception->getMessage());
+        }
+        self::assertSame($manifest, file_get_contents($this->dir.'/composer.json'));
+        self::assertSame($lock, file_get_contents($this->dir.'/composer.lock'));
+        self::assertFileDoesNotExist($this->dir.'/var/maintenance.html');
+        self::assertFileDoesNotExist($this->dir.'/migration');
+    }
+
     public function testSevenExactPinsRequireApprovalAndDoNotChangeInstalledPackages(): void
     {
         $require = [];

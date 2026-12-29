@@ -95,7 +95,7 @@ final class MaintenanceWorkerCommand extends Command
 
                     return Command::SUCCESS;
                 }
-                if (in_array($payload['mode'] ?? '', ['pins-apply', 'cache-apply'], true)) {
+                if (in_array($payload['mode'] ?? '', PackageRepair::CORRECTIONS, true)) {
                     $backup = $payload['backup_id'] ?? '';
                     $this->repair->correct($payload['mode'], $hash, $backup);
                     $this->jobStore->progress($requestId, 'completed', 'success', 'Korrektur abgeschlossen und geprüft.', [
@@ -103,10 +103,16 @@ final class MaintenanceWorkerCommand extends Command
                     ]);
                     return Command::SUCCESS;
                 }
+                if ('apply' !== ($payload['mode'] ?? 'apply')) {
+                    throw new RuntimeException('Unbekannte Korrektur.');
+                }
                 $backup = $this->repair->apply($hash, $payload['backup_id'] ?? '');
                 $this->jobStore->progress($requestId, 'completed', 'success', 'Paketstand geprüft und Datenbankmigration abgeschlossen.', ['backup_id' => $backup]);
 
                 return Command::SUCCESS;
+            }
+            if ('update' === $operation && null !== ($reason = $this->updateInstallation->pluginBlock())) {
+                throw new RuntimeException($reason);
             }
             $maintenancePage = $payload['maintenance_page'] ?? false;
             if ('probe' === $operation && !is_bool($maintenancePage)) {

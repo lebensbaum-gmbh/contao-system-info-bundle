@@ -24,6 +24,16 @@ final class UpdateInstallationService
     ) {
     }
 
+    /** Recheck even a previously prepared plan before accepting it or entering maintenance. */
+    public function pluginBlock(): ?string
+    {
+        $manifest = json_decode($this->readRequiredFile($this->projectDir.'/composer.json', 'composer.json'), true, 512, JSON_THROW_ON_ERROR);
+        $lock = json_decode($this->readRequiredFile($this->projectDir.'/composer.lock', 'composer.lock'), true, 512, JSON_THROW_ON_ERROR);
+        $check = ComposerPluginPermissions::inspect($manifest, $lock);
+
+        return 'ok' === $check['state'] ? null : $check['message'];
+    }
+
     /**
      * @param array<string, mixed> $expected
      * @param (callable():void)|null $beforeMutation Called before Composer can modify the installation.
@@ -142,6 +152,7 @@ final class UpdateInstallationService
             [
                 '--with-all-dependencies',
                 '--minimal-changes',
+                '--working-dir='.$this->projectDir,
                 '--no-dev',
                 '--no-progress',
                 '--no-ansi',
@@ -156,7 +167,7 @@ final class UpdateInstallationService
         $process = new Process(
             $command,
             $this->projectDir,
-            ['COMPOSER_MEMORY_LIMIT' => '-1']
+            ['COMPOSER' => 'composer.json', 'PWD' => $this->projectDir, 'COMPOSER_MEMORY_LIMIT' => '-1']
         );
         $process->setTimeout(self::PROCESS_TIMEOUT);
 

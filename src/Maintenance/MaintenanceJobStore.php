@@ -23,9 +23,9 @@ final class MaintenanceJobStore
      *
      * @param array<string,mixed> $payload
      */
-    public function createFromRequest(string $requestId, string $systemId, string $operation, array $payload): void
+    public function createFromRequest(string $requestId, string $systemId, string $operation, array $payload, ?callable $beforeQueue = null): void
     {
-        $this->create($requestId, $systemId, $operation, $payload, true);
+        $this->create($requestId, $systemId, $operation, $payload, true, $beforeQueue);
         RequestHandoff::defer($this->directory(), $requestId);
     }
 
@@ -35,7 +35,7 @@ final class MaintenanceJobStore
     }
 
     /** @param array<string,mixed> $payload */
-    public function create(string $requestId, string $systemId, string $operation, array $payload, bool $awaitRequest = false): void
+    public function create(string $requestId, string $systemId, string $operation, array $payload, bool $awaitRequest = false, ?callable $beforeQueue = null): void
     {
         $requestId = $this->validId($requestId);
         $systemId = $this->validId($systemId);
@@ -68,6 +68,9 @@ final class MaintenanceJobStore
                 }
             }
 
+            if (null !== $beforeQueue) {
+                $beforeQueue();
+            }
             $this->writeFile($requestId, [
                 'request_id' => $requestId,
                 'system_id' => $systemId,

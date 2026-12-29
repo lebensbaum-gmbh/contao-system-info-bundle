@@ -17,7 +17,7 @@ final class PackageAudit
             $process = new Process(array_merge($prefix, [
                 'audit', '--locked', '--no-dev', '--format=json', '--abandoned=report',
                 '--no-plugins', '--no-scripts', '--no-ansi', '--no-interaction',
-            ]), $dir, ['COMPOSER' => 'composer.json', 'COMPOSER_MEMORY_LIMIT' => '-1']);
+            ]), $dir, ['COMPOSER' => 'composer.json', 'PWD' => $dir, 'COMPOSER_MEMORY_LIMIT' => '-1']);
             $process->setTimeout(60);
             $exit = $process->run();
             $stderr = $process->getErrorOutput();
