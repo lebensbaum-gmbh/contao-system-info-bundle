@@ -40,6 +40,11 @@ final class ComposerPluginPermissionsTest extends TestCase
         yield 'missing and denied' => [['allow-plugins' => [self::INSTALLER => false]], 'review', []];
     }
 
+    /**
+     * PHPUnit 9 (Contao 4.13 and 5.3) reads annotations, PHPUnit 11 uses the attribute.
+     *
+     * @dataProvider rules
+     */
     #[DataProvider('rules')]
     public function testOrderedProductionRules(array $config, string $state, array $missing): void
     {
