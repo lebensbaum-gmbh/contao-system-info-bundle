@@ -73,18 +73,30 @@ final class PackageAudit
         return ['status' => $packages ? 'findings' : 'clear', 'packages' => $packages];
     }
 
-    /** Extend the existing scoped plan only with audited, installed production packages. */
-    public static function extend(array $arguments, array $audit): array
+    /** Extend the scoped plan from the local audit and production lock, never from a remote plan. */
+    public static function extend(array $arguments, array $audit, array $lock = []): array
     {
         $roots = array_map(static fn (string $arg): string => explode(':', $arg, 2)[0], $arguments);
+        $updates = [];
         foreach ($audit['packages'] ?? [] as $name => $info) {
-            if ($info['count'] === $info['ignored'] || in_array($name, $roots, true)
-                || IsolatedAgentUpdate::PACKAGE === $name) {
+            if ($info['count'] === $info['ignored'] || IsolatedAgentUpdate::PACKAGE === $name) {
                 continue;
             }
-            $arguments[] = $name;
+            $updates[$name] = true;
         }
 
-        return $arguments;
+        // With --minimal-changes, a locked extension requiring self.version can
+        // hold the whole 2FA family back even when the bundle is explicitly listed.
+        if (isset($updates['scheb/2fa-bundle'])) {
+            foreach ($lock['packages'] ?? [] as $package) {
+                $name = $package['name'] ?? null;
+                if (is_string($name) && preg_match('~^scheb/2fa-[a-z0-9][a-z0-9_.-]*$~D', $name)
+                    && 'self.version' === ($package['require']['scheb/2fa-bundle'] ?? null)) {
+                    $updates[$name] = true;
+                }
+            }
+        }
+
+        return array_merge($arguments, array_diff(array_keys($updates), $roots));
     }
 }

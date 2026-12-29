@@ -99,7 +99,7 @@ final class UpdatePreparationService
         }
 
         $audit = PackageAudit::run($commandPrefix, $this->projectDir, $composerLock);
-        $packageArguments = PackageAudit::extend($this->updatePackageArguments($composerJson, $requestedTargetVersion), $audit);
+        $packageArguments = PackageAudit::extend($this->updatePackageArguments($composerJson, $requestedTargetVersion), $audit, $composerLock);
 
         if ([] === $packageArguments) {
             throw new UpdatePreparationException('In der composer.json wurden keine aktualisierbaren Composer-Pakete gefunden.');

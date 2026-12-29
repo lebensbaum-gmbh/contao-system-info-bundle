@@ -32,6 +32,35 @@ final class PackageAuditTest extends TestCase
         self::assertSame([], PackageAudit::extend([], $ignored));
     }
 
+    public function testSchebFindingUnlocksOnlyTheInstalledVersionCoupledExtensions(): void
+    {
+        $base = 'scheb/2fa-bundle';
+        $module = static fn (string $name, string $constraint = 'self.version'): array => [
+            'name' => $name, 'version' => 'v8.6.1', 'require' => [$base => $constraint],
+        ];
+        $lock = ['packages' => [
+            $module('scheb/2fa-backup-code'),
+            ['name' => $base, 'version' => 'v8.6.1'],
+            $module('scheb/2fa-trusted-device'),
+            $module('scheb/2fa-email', '^8.0'),
+            $module('other/2fa-helper'),
+            $module('scheb/2fa-untrusted:dev-main'),
+            $module(IsolatedAgentUpdate::PACKAGE),
+        ], 'packages-dev' => [$module('scheb/2fa-totp')]];
+        $issues = [$base => [['packageName' => $base, 'advisoryId' => 'test-2fa']]];
+        $audit = PackageAudit::summarize(['advisories' => $issues], 1, $lock);
+        $root = ['contao/core-bundle:5.7.20'];
+        self::assertSame([$base], array_keys($audit['packages']));
+        self::assertSame([...$root, $base, 'scheb/2fa-backup-code', 'scheb/2fa-trusted-device'],
+            PackageAudit::extend($root, $audit, $lock));
+        $direct = [...$root, $base, 'scheb/2fa-trusted-device:^8.0'];
+        self::assertSame([...$direct, 'scheb/2fa-backup-code'], PackageAudit::extend($direct, $audit, $lock));
+        $ignored = PackageAudit::summarize(['advisories' => [], 'ignored-advisories' => $issues], 0, $lock);
+        self::assertSame($root, PackageAudit::extend($root, $ignored, $lock));
+        self::assertSame($root, PackageAudit::extend($root, ['status' => 'unavailable'], $lock));
+        self::assertSame($direct, PackageAudit::extend($direct, ['status' => 'clear', 'packages' => []], $lock));
+    }
+
     public function testUnavailableIsNeverInterpretedAsClear(): void
     {
         foreach ([[], ['advisories' => null], ['advisories' => ['a/b' => []]], ['advisories' => ['symfony/cache' => [[]]]],

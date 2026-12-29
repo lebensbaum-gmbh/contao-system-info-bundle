@@ -127,7 +127,7 @@ final class UpdateInstallationService
         }
 
         // Use the fresh local preflight only. Never accept extra package names from the caller.
-        $packageArguments = PackageAudit::extend($this->updatePackageArguments($composerJson, $targetVersion), $prepared['audit'] ?? []);
+        $packageArguments = PackageAudit::extend($this->updatePackageArguments($composerJson, $targetVersion), $prepared['audit'] ?? [], $composerLock);
 
         if ([] === $packageArguments) {
             throw new UpdateInstallationException('In der composer.json wurden keine aktualisierbaren Composer-Pakete gefunden.');
